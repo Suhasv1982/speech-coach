@@ -107,3 +107,28 @@ def test_add_metric_and_complete_session(conn):
     assert (metric["name"], metric["value"], metric["unit"]) == ("words_per_minute", 142.0, "wpm")
     session = conn.execute("SELECT completed_at FROM sessions").fetchone()
     assert session["completed_at"] is not None
+
+
+def test_interview_rows_round_trip(conn):
+    interview_id = storage.create_interview(conn, "cfo", "executive", True, {"count": 3})
+    session = conn.execute("SELECT * FROM sessions WHERE id = ?", (interview_id,)).fetchone()
+    assert session is not None  # answers stored by the pipeline need this row
+    storage.update_interview(conn, interview_id, question_ids=["cf1"])
+    storage.update_interview(conn, interview_id, report={"kind": "interview"}, completed=True)
+    row = storage.recent_interviews(conn)[0]
+    assert row["mixed"] == 1 and json.loads(row["settings"]) == {"count": 3}
+    assert json.loads(row["question_ids"]) == ["cf1"] and row["completed_at"]
+    assert storage.interview_reports(conn) == [{"kind": "interview"}]
+    assert storage.interview_reports(conn, exclude=interview_id) == []
+
+
+def test_interviews_table_added_to_an_older_database(tmp_path):
+    path = tmp_path / "old.db"
+    with closing(sqlite3.connect(path)) as old:
+        old.executescript(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at TEXT NOT NULL,"
+            " completed_at TEXT);"
+        )
+    with closing(storage.connect(path)) as upgraded:
+        tables = {r[0] for r in upgraded.execute("SELECT name FROM sqlite_master")}
+        assert "interviews" in tables

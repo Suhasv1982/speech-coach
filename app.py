@@ -15,6 +15,7 @@ import streamlit as st
 import audio
 import config
 import history
+import interview_ui
 import recorder
 import speech_model
 import storage
@@ -63,6 +64,7 @@ def init_state() -> None:
     st.session_state.setdefault("results", {})  # task id -> TakeResult
     st.session_state.setdefault("takes", {})  # task id -> take number, bumped by a re-take
     st.session_state.setdefault("temp_dir", None)  # cloud mode only
+    st.session_state.setdefault("mode", None)  # None = start page / assessment, "interview"
 
 
 def go_to(page: int) -> None:
@@ -404,13 +406,27 @@ def start_page() -> None:
         st.write(f"- **{task.title}** ({task.time_limit_s} s)")
     st.button("Start new assessment", type="primary", on_click=start_session)
 
+    st.subheader("🎤 Interview practice")
+    st.write(
+        "An interviewer persona asks you questions out loud, with follow-ups based on your "
+        "answers, and you get a report on your delivery and content."
+    )
+    st.button("Start interview practice", on_click=start_interview_mode)
+
+
+def start_interview_mode() -> None:
+    st.session_state.mode = "interview"
+    st.session_state.iv_page = "setup"
+
 
 log_settings_once()
 init_state()
 if CLOUD:
     st.info(CLOUD_BANNER, icon="☁️")
 page = st.session_state.page
-if page == 0 or st.session_state.session_id is None:
+if st.session_state.mode == "interview":
+    interview_ui.render(CLOUD, get_model, go_home=lambda: go_to(0))
+elif page == 0 or st.session_state.session_id is None:
     start_page()
 elif page == SUMMARY_PAGE:
     summary_page()

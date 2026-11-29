@@ -1,0 +1,297 @@
+# Speech Coach - interview question bank
+# Personas, questions and follow-up rules for Interview mode.
+# Edit freely: add questions, change wording, add personas.
+#
+# voice: male or female; the browser picks a matching system voice (or shifts the pitch
+#   of the default voice if it has none).
+# level: which target role the persona interviews for
+#   architect = Senior / Principal / Lead Data Architect
+#   director  = Director of Data Engineering / Data Platforms
+#   executive = VP Data & AI / Head of Data / CDO
+# type: decides the answer time limit and the structure the report checks for
+#   behavioral (Problem -> What I did -> Result), 120 s
+#   decision   (Answer -> 3 reasons -> recommendation), 90 s
+#   opinion    (What -> So what -> Now what), 90 s
+#   approach   (Situation -> options -> recommendation), 120 s
+#   technical  (Headline -> design -> trade-offs), 150 s
+#   intro      (Who I am -> proof -> what I bring), 90 s
+
+time_limits_s:
+  intro: 90
+  decision: 90
+  opinion: 90
+  behavioral: 120
+  approach: 120
+  technical: 150
+
+personas:
+  - id: principal_architect
+    name: Priya Raman
+    title: Principal Data Architect (peer panel)
+    level: architect
+    style: Technical, precise, digs into design trade-offs and why you chose them.
+    voice_rate: 1.0
+    voice: female
+    opening: "Hi, I'm Priya, a principal architect on the platform team. I'll focus on how you design and the trade-offs you make."
+    questions:
+      - {id: pa1, type: intro, text: "Walk me through your background, focusing on the data platforms you've designed."}
+      - {id: pa2, type: technical, text: "How would you design a lakehouse on Databricks for a company with fifty source systems and strict data governance requirements?"}
+      - {id: pa3, type: technical, text: "How do you handle schema drift in a metadata-driven ingestion framework without breaking downstream reports?"}
+      - {id: pa4, type: decision, text: "Unity Catalog or a third-party catalog for governance. Which would you choose, and why?"}
+      - {id: pa5, type: behavioral, text: "Tell me about a migration where you had to keep hundreds of reports working during cutover. How did you guarantee zero downtime?"}
+      - {id: pa6, type: technical, text: "Where do agentic AI workflows genuinely belong in a data platform, and where would you keep humans in the loop?"}
+      - {id: pa7, type: behavioral, text: "Tell me about a design decision you got wrong. What did you change?"}
+      - {id: pa8, type: approach, text: "Our Spark jobs cost twice what we budgeted. How would you approach bringing compute cost down?"}
+      - {id: pa9, type: technical, text: "How do you design data quality checks so they catch real problems without blocking every pipeline run?"}
+      - {id: pa10, type: decision, text: "Batch, streaming, or both for a new supply-chain data product? Make the call."}
+
+  - id: director_hiring_manager
+    name: Michael Torres
+    title: Director of Data Engineering (hiring manager)
+    level: architect
+    style: Practical, delivery-focused; wants evidence you can lead a team and ship.
+    voice_rate: 1.0
+    voice: male
+    opening: "Thanks for coming in. I'm Michael, I run data engineering here. I care about delivery, people, and how you work with the business."
+    questions:
+      - {id: dh1, type: intro, text: "Tell me about yourself and why this architect role."}
+      - {id: dh2, type: behavioral, text: "Tell me about the most complex project you've delivered end to end. What was your specific role?"}
+      - {id: dh3, type: behavioral, text: "Tell me about a time a project was slipping. What did you do?"}
+      - {id: dh4, type: behavioral, text: "Tell me about a time you disagreed with an engineering lead or a stakeholder. How did it end?"}
+      - {id: dh5, type: approach, text: "How do you set architecture standards so a team of twenty engineers actually follows them?"}
+      - {id: dh6, type: behavioral, text: "How have you mentored engineers? Give me a specific example."}
+      - {id: dh7, type: decision, text: "A business team wants a new dashboard in two weeks, but the data isn't governed yet. What do you tell them?"}
+      - {id: dh8, type: approach, text: "What would you focus on in your first ninety days here?"}
+      - {id: dh9, type: opinion, text: "What's the biggest mistake you see companies make with Databricks?"}
+
+  - id: vp_data_ai
+    name: Sarah Chen
+    title: VP of Data and AI
+    level: director
+    style: Strategic; tests whether you think in outcomes, teams and roadmaps rather than tools.
+    voice_rate: 0.95
+    voice: female
+    opening: "Hi, I'm Sarah. This role would report to me, so I'll focus on strategy, leadership, and business impact."
+    questions:
+      - {id: vp1, type: intro, text: "Tell me about yourself. Keep it to the parts that matter for a director role."}
+      - {id: vp2, type: approach, text: "What would your data platform roadmap look like for the next eighteen months?"}
+      - {id: vp3, type: decision, text: "How do you measure the business value of a data platform?"}
+      - {id: vp4, type: approach, text: "Our business leaders don't trust our numbers. What would you do?"}
+      - {id: vp5, type: approach, text: "How would you build and keep a strong data team in a tight market?"}
+      - {id: vp6, type: decision, text: "Build or buy for our data quality tooling? Make a recommendation."}
+      - {id: vp7, type: behavioral, text: "Tell me about a time you had to influence a senior executive who disagreed with you."}
+      - {id: vp8, type: opinion, text: "Where should we use AI agents first, and where shouldn't we?"}
+      - {id: vp9, type: approach, text: "How would you cut our data platform costs by twenty percent without slowing delivery?"}
+      - {id: vp10, type: decision, text: "Why should we hire you instead of a candidate with more people-management experience?"}
+
+  - id: cfo
+    name: David Brooks
+    title: Chief Financial Officer
+    level: executive
+    style: Numbers first; impatient with jargon; wants payback, risk and cost.
+    voice_rate: 1.05
+    voice: male
+    opening: "I'm David, the CFO. I'll be direct: I want to understand what this costs and what we get back."
+    questions:
+      - {id: cf1, type: decision, text: "How would you justify a two million dollar data platform investment to me?"}
+      - {id: cf2, type: decision, text: "What's the payback period on the last platform you delivered, and how did you measure it?"}
+      - {id: cf3, type: approach, text: "If I cut your budget by thirty percent, what do you stop doing?"}
+      - {id: cf4, type: decision, text: "Our cloud bill keeps growing. Who owns it, and how do you control it?"}
+      - {id: cf5, type: opinion, text: "Everyone is pitching me AI. Why should I fund yours?"}
+      - {id: cf6, type: decision, text: "What's the biggest financial risk in a platform migration, and how do you manage it?"}
+      - {id: cf7, type: approach, text: "How would you report progress to me every quarter, in one page?"}
+
+  - id: ceo
+    name: Elena Vasquez
+    title: Chief Executive Officer (healthcare company)
+    level: executive
+    style: Big picture; tests clarity, judgment, and whether you can talk to a board.
+    voice_rate: 0.95
+    voice: female
+    opening: "I'm Elena. I'm less interested in technology than in what it lets us do for patients and the business."
+    questions:
+      - {id: ce1, type: intro, text: "In two minutes, why are you the right person to lead data and AI here?"}
+      - {id: ce2, type: opinion, text: "What's the one data or AI opportunity our industry is missing?"}
+      - {id: ce3, type: approach, text: "How do you manage AI risk in a regulated industry like ours?"}
+      - {id: ce4, type: approach, text: "What will be different in this company a year after you join?"}
+      - {id: ce5, type: decision, text: "Explain your data strategy as if I had to present it to the board tomorrow."}
+      - {id: ce6, type: behavioral, text: "Tell me about a time you delivered bad news to a senior leader."}
+      - {id: ce7, type: opinion, text: "What keeps you up at night about data in healthcare?"}
+
+  - id: talent_partner
+    name: Jordan Lee
+    title: Senior Talent Partner (HR screen)
+    level: architect
+    style: Friendly, conversational; checks motivation, fit and communication.
+    voice_rate: 1.0
+    voice: female
+    opening: "Hi, I'm Jordan from talent acquisition. This is a conversational first screen, nothing too technical."
+    questions:
+      - {id: tp1, type: intro, text: "Tell me a little about yourself."}
+      - {id: tp2, type: opinion, text: "Why are you looking for a new role right now?"}
+      - {id: tp3, type: opinion, text: "What kind of team culture do you do your best work in?"}
+      - {id: tp4, type: behavioral, text: "Tell me about a time you received difficult feedback."}
+      - {id: tp5, type: opinion, text: "Where do you see your career in three years?"}
+      - {id: tp6, type: decision, text: "What are you looking for in your next role that you don't have today?"}
+
+# Follow-up rules, checked in order after each answer. The first rule that
+# matches (and is allowed for the persona's level) is asked, at most one
+# follow-up per question. {persona_title} is filled in at run time.
+# priority_by_level (below) can change the order for a level.
+follow_ups:
+  - id: no_number
+    when: "answer has no result number: a percentage, money, a count with a unit (400 reports), or a time period tied to a change (cut by 3 hours, pays back in 18 months); a bare horizon like 'three to four years' doesn't count"
+    applies_to_types: [behavioral, decision, approach]
+    text:
+      - "What was the measurable impact of that?"
+      - "Can you put a number on that result?"
+      - "How did you know it worked? What did you measure?"
+
+  - id: no_personal_role
+    when: "behavioral answer with no first-person action (I + verb such as designed, led, decided)"
+    applies_to_types: [behavioral]
+    text:
+      - "What did you personally do, as opposed to the team?"
+      - "What was your specific role in that?"
+
+  - id: too_long
+    when: "answer longer than 1.5x the type's time limit, or over 300 words"
+    applies_to_types: [behavioral, decision, approach, opinion, intro, technical]
+    text:
+      - "Give me that in thirty seconds."
+      - "If you had to summarize that in one sentence, what would it be?"
+
+  - id: too_technical
+    when: "3 or more technical terms from the jargon list, and the persona level is executive or director"
+    applies_to_levels: [director, executive]
+    applies_to_types: [decision, approach, opinion, behavioral, intro]
+    text:
+      - "How would you explain that to our board, without the technical terms?"
+      - "What does that mean for the business?"
+
+  - id: no_recommendation
+    when: "decision answer with no clear recommendation word (recommend, I'd choose, I would, my answer is, yes, no)"
+    applies_to_types: [decision]
+    text:
+      - "So what's your recommendation?"
+      - "If you had to decide today, what would you choose?"
+
+  - id: hedging
+    when: "3 or more hedges (I think maybe, kind of, sort of, I just want, probably, I guess)"
+    applies_to_types: [decision, approach, opinion]
+    text:
+      - "You sound unsure. What's your actual position?"
+
+  - id: persona_probe
+    when: "fallback when no other rule matched (asked on about half of questions, randomly)"
+    by_level:
+      architect:
+        - "What trade-off did you consider and reject?"
+        - "What would you do differently next time?"
+        - "How would that design hold up at ten times the data volume?"
+      director:
+        - "How did you bring the team and stakeholders along?"
+        - "What would you do differently next time?"
+        - "How would you scale that across the whole organization?"
+      executive:
+        - "What's the risk if you're wrong?"
+        - "What would you need from me to make that happen?"
+        - "Why now, and not next year?"
+
+# Optional: the order in which follow-up rules are checked, per persona level.
+# Each list must name every rule exactly once. Levels not listed use the order of
+# follow_ups above. Directors and executives care more about jargon than about
+# "what did you personally do", so too_technical comes before no_personal_role.
+priority_by_level:
+  director: [no_number, too_technical, no_personal_role, too_long, no_recommendation, hedging, persona_probe]
+  executive: [no_number, too_technical, no_personal_role, too_long, no_recommendation, hedging, persona_probe]
+
+jargon_terms:
+  - databricks
+  - unity catalog
+  - delta
+  - delta lake
+  - delta live tables
+  - spark
+  - pyspark
+  - photon
+  - medallion
+  - bronze
+  - silver
+  - gold
+  - lakehouse
+  - ssis
+  - ssrs
+  - informatica
+  - etl
+  - elt
+  - pipeline
+  - schema
+  - schema drift
+  - langgraph
+  - mcp
+  - auto loader
+  - synapse
+  - cdc
+  - dbt
+  - kafka
+  - api
+
+# Verbs that count as a first-person action for the no_personal_role rule and the
+# behavioral structure check: "I" or "we", optionally one word such as "then" or
+# "personally", then one of these ("I led", "we then migrated", "I've designed").
+action_verbs:
+  - designed
+  - design
+  - led
+  - lead
+  - built
+  - build
+  - decided
+  - decide
+  - created
+  - drove
+  - delivered
+  - deliver
+  - owned
+  - own
+  - implemented
+  - migrated
+  - architected
+  - launched
+  - negotiated
+  - convinced
+  - persuaded
+  - proposed
+  - recommended
+  - recommend
+  - introduced
+  - set
+  - wrote
+  - rebuilt
+  - redesigned
+  - reduced
+  - cut
+  - saved
+  - fixed
+  - hired
+  - mentored
+  - coached
+  - managed
+  - ran
+  - started
+  - changed
+  - moved
+  - automated
+  - presented
+  - escalated
+  - aligned
+  - prioritized
+  - prioritised
+  - chose
+  - picked
+  - pushed
+  - spent
+  - worked
+  - partnered
+  - shipped
