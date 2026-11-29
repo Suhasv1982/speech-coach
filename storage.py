@@ -40,6 +40,21 @@ CREATE TABLE IF NOT EXISTS metrics (
     unit       TEXT,
     created_at TEXT NOT NULL
 );
+
+-- Interview mode: one row per interview. id is also a sessions row, so the answers stored
+-- by the pipeline in tasks/metrics keep their foreign keys. question_ids lists the questions
+-- answered so far (used to avoid repeats); report is the metrics JSON payload.
+CREATE TABLE IF NOT EXISTS interviews (
+    id           TEXT PRIMARY KEY REFERENCES sessions(id),
+    persona_id   TEXT NOT NULL,
+    level        TEXT NOT NULL,
+    mixed        INTEGER NOT NULL DEFAULT 0,
+    settings     TEXT,
+    question_ids TEXT NOT NULL DEFAULT '[]',
+    started_at   TEXT NOT NULL,
+    completed_at TEXT,
+    report       TEXT
+);
 """
 
 
@@ -179,3 +194,70 @@ def get_session_tasks(conn: sqlite3.Connection, session_id: str) -> list[sqlite3
 def complete_session(conn: sqlite3.Connection, session_id: str) -> None:
     with conn:
         conn.execute("UPDATE sessions SET completed_at = ? WHERE id = ?", (_now(), session_id))
+
+
+def create_interview(
+    conn: sqlite3.Connection,
+    persona_id: str,
+    level: str,
+    mixed: bool,
+    settings: dict[str, Any],
+) -> str:
+    """Start an interview (and its session row); returns the id."""
+    interview_id = create_session(conn)
+    with conn:
+        conn.execute(
+            "INSERT INTO interviews (id, persona_id, level, mixed, settings, started_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (interview_id, persona_id, level, int(mixed), json.dumps(settings), _now()),
+        )
+    return interview_id
+
+
+def update_interview(
+    conn: sqlite3.Connection,
+    interview_id: str,
+    *,
+    question_ids: list[str] | None = None,
+    report: dict[str, Any] | None = None,
+    completed: bool = False,
+) -> None:
+    with conn:
+        if question_ids is not None:
+            conn.execute(
+                "UPDATE interviews SET question_ids = ? WHERE id = ?",
+                (json.dumps(question_ids), interview_id),
+            )
+        if report is not None:
+            conn.execute(
+                "UPDATE interviews SET report = ? WHERE id = ?", (json.dumps(report), interview_id)
+            )
+        if completed:
+            now = _now()
+            conn.execute("UPDATE interviews SET completed_at = ? WHERE id = ?", (now, interview_id))
+            conn.execute("UPDATE sessions SET completed_at = ? WHERE id = ?", (now, interview_id))
+
+
+def recent_interview_question_ids(
+    conn: sqlite3.Connection, n: int = 3, exclude: str | None = None
+) -> list[list[str]]:
+    """Questions answered in the last n interviews that got at least one answer, newest first."""
+    rows = conn.execute(
+        "SELECT id, question_ids FROM interviews WHERE question_ids != '[]'"
+        " ORDER BY started_at DESC, rowid DESC"
+    ).fetchall()
+    return [json.loads(row["question_ids"]) for row in rows if row["id"] != exclude][:n]
+
+
+def interview_reports(conn: sqlite3.Connection, exclude: str | None = None) -> list[dict[str, Any]]:
+    """Saved interview reports (metrics JSON payloads), oldest first."""
+    rows = conn.execute(
+        "SELECT id, report FROM interviews WHERE report IS NOT NULL ORDER BY started_at, rowid"
+    ).fetchall()
+    return [json.loads(row["report"]) for row in rows if row["id"] != exclude]
+
+
+def recent_interviews(conn: sqlite3.Connection, limit: int = 10) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM interviews ORDER BY started_at DESC, rowid DESC LIMIT ?", (limit,)
+    ).fetchall()

@@ -1,0 +1,140 @@
+import json
+
+import interview_report as report
+from interview import Interview, InterviewSettings
+from interview_bank import load_bank
+from interview_rules import FollowUp, answer_facts, content_checklist
+from pipeline import TakeResult
+
+BANK = load_bank()
+
+
+def take(qid, transcript, *, wpm=140.0, fillers=1.0, duration=60.0, falling=90.0, trailing=0.0):
+    return TakeResult(
+        task_id=qid,
+        source="mic",
+        duration_s=duration,
+        transcript=transcript,
+        metrics={
+            "duration_s": duration,
+            "words_per_minute": wpm,
+            "filler_count": fillers,
+            "fillers_per_minute": round(fillers / (duration / 60), 1),
+            "falling_endings_pct": falling,
+            "trailing_off_count": trailing,
+        },
+        model="small.en (int8)",
+        details={"fillers": [{"word": "um", "time_s": 1.0}] if fillers else [], "warnings": []},
+    )
+
+
+def make_interview(mixed=False) -> Interview:
+    iv = Interview(
+        id="20261129-100000-abcd",
+        settings=InterviewSettings(persona_id="cfo", count=3, mixed=mixed),
+        level="executive",
+        question_ids=["cf1", "cf3", "ce5"],
+        started="2026-11-29T10:00:00",
+    )
+    answers = {
+        "cf1": ("I'd recommend it because it pays back in eighteen months. I guess.", {}),
+        "cf3": (
+            "So we would kind of stop the Spark and Databricks and Delta Lake work. I guess.",
+            {"wpm": 175.0, "fillers": 6.0, "falling": 50.0, "trailing": 2.0},
+        ),
+    }
+    for qid, (text, kwargs) in answers.items():
+        question = BANK.question(qid)
+        answer = iv.answer(qid)
+        answer.result = take(qid, text, **kwargs)
+        facts = answer_facts(BANK, question, "executive", text, 60.0)
+        answer.checklist = content_checklist(BANK, question, facts)
+    iv.answer("cf3").follow_up = FollowUp("too_technical", "What does that mean for the business?")
+    iv.answer("cf3").follow_up_result = take("cf3_fu", "It means lower cost.", duration=20.0)
+    return iv
+
+
+def test_payload_header_and_questions():
+    payload = report.build_payload(BANK, make_interview(), mode="local")
+    assert payload["kind"] == "interview"
+    assert payload["persona"]["name"] == "David Brooks" and payload["level"] == "executive"
+    assert payload["speech_models"] == ["small.en (int8)"]
+    assert payload["total_speaking_s"] == 140.0  # 60 + 60 + 20 follow-up
+    q1, q2, q3 = payload["questions"]
+    assert q1["answered"] and not q3["answered"]
+    assert q2["follow_up"]["rule_id"] == "too_technical"
+    assert q2["follow_up"]["why"].startswith("3 or more technical terms")
+    assert q2["follow_up"]["transcript"] == "It means lower cost."
+    assert q2["checklist"]["jargon"]["too_many"]
+    json.loads(report.build_json(payload))  # serialisable
+
+
+def test_summary_averages_against_targets():
+    summary = report.build_payload(BANK, make_interview())["summary"]
+    rows = {row["metric"]: row for row in summary["averages"]}
+    assert summary["answers"] == 3
+    assert rows["Pace"]["value"] == 151.7 and not rows["Pace"]["met"]  # (140+175+140)/3
+    assert rows["Fillers per minute"]["value"] == round(8 / (140 / 60), 1)
+    assert not rows["Fillers per minute"]["met"]
+    assert rows["Falling statement endings"]["value"] == round((90 + 50 + 90) / 3, 1)
+    assert (
+        rows["Trailing-off sentences"]["value"] == 2.0 and not rows["Trailing-off sentences"]["met"]
+    )
+
+
+def test_weakest_answers_ranked_by_misses():
+    weakest = report.build_payload(BANK, make_interview())["summary"]["weakest"]
+    assert [w["question_id"] for w in weakest] == ["cf3", "cf1"]
+    misses = weakest[0]["misses"]
+    assert "pace 175 wpm" in misses and "triggered follow-up `too_technical`" in misses
+
+
+def test_habits_need_two_interviews():
+    iv = make_interview()
+    alone = report.build_payload(BANK, iv)
+    assert alone["habits"] == []
+    earlier = dict(alone, interview_id="earlier")
+    again = report.build_payload(BANK, iv, history=[earlier, alone])  # alone = this one again
+    phrases = {(h["kind"], h["phrase"]): h["interviews"] for h in again["habits"]}
+    assert phrases[("hedge", "i guess")] == 2
+    assert phrases[("filler", "um")] == 2
+    assert phrases[("jargon", "databricks")] == 2
+
+
+def test_markdown_has_header_sections_and_checklist():
+    md = report.build_markdown(report.build_payload(BANK, make_interview(), mode="cloud"))
+    assert md.startswith("# Speech Coach interview report")
+    assert "Interviewer: David Brooks, Chief Financial Officer" in md
+    assert "Level: executive (VP Data & AI / Head of Data / CDO)" in md
+    assert "Speech model: small.en (int8) (cloud practice mode" in md
+    assert "Total speaking time: 2:20" in md
+    assert "| Pace | 151.7 wpm | 130–150 wpm | ❌ |" in md
+    assert "## Q2. Approach (David Brooks, Chief Financial Officer)" in md
+    assert (
+        "**Follow-up asked:** “What does that mean for the business?” (rule `too_technical`" in md
+    )
+    assert "⚠️ more than a executive panel expects (at most 2)" in md
+    assert "“So” ×1" in md
+    assert "### Q2 follow-up answer" in md
+    assert "## Q3." in md and "_Not answered._" in md
+    assert "Content checks are simple text heuristics" in md
+
+
+def test_mixed_panel_header():
+    md = report.build_markdown(report.build_payload(BANK, make_interview(mixed=True)))
+    assert "Panel: David Brooks, Chief Financial Officer; Elena Vasquez" in md
+
+
+def test_claude_prompt_has_every_question_and_transcript():
+    payload = report.build_payload(BANK, make_interview())
+    prompt = report.claude_prompt(payload, BANK)
+    assert "David Brooks, Chief Financial Officer" in prompt
+    assert "Score each answer 1-5 on: answer-first" in prompt
+    assert "business framing" in prompt and "concision" in prompt and "confidence" in prompt
+    assert "Rewrite my weakest answer" in prompt and "VP Data & AI" in prompt
+    for q in payload["questions"]:
+        assert q["text"] in prompt
+    assert "pays back in eighteen months" in prompt
+    assert "Follow-up: What does that mean for the business?" in prompt
+    assert "My follow-up answer: It means lower cost." in prompt
+    assert "My answer: (not answered)" in prompt

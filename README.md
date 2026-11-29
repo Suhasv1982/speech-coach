@@ -20,6 +20,38 @@ suppression and auto gain control off, because those filters flatten loudness an
 clip quiet sentence endings. The settings the browser actually applied are logged and
 shown in the report.
 
+## Interview mode
+
+Choose **Start interview practice** on the start page. An interviewer persona (from
+`interview_bank.yaml`) speaks an opening line and each question aloud using the browser's
+built-in speech (free, no API key, works on Community Cloud); if the browser can't speak,
+the question is shown as text. After a 3-second think countdown you answer with the same
+raw recorder as the assessment, with the question type's time limit as a guide. Each
+answer goes through the same analysis (pace, fillers, pauses, sentence endings, trailing
+off, pitch range).
+
+- **Setup:** interviewer, 3 / 5 / 8 main questions, follow-ups on or off, *Hide question
+  text* (you only hear it), and *Mixed panel* (questions from every persona at the chosen
+  persona's level). Questions are random and avoid those answered in your last three
+  interviews (from SQLite locally; in cloud mode, upload earlier interview JSON reports).
+- **Follow-ups:** after each answer the rules in `follow_ups` are checked in order (no
+  number, no personal role, too long, too technical, no recommendation, hedging, then a
+  random persona probe) and at most one follow-up is asked and recorded.
+- **Smart follow-ups (optional):** with `ANTHROPIC_API_KEY` set (secret or env), a toggle
+  lets Claude write the follow-up in the persona's voice (model `claude-opus-5-5`, override
+  with `ANTHROPIC_MODEL`); any error falls back to the rules. Without a key the toggle is
+  hidden.
+- **Report:** per question the follow-up and why, transcript, delivery metrics and a content
+  checklist (did the first sentence answer the question, the type's structure, numbers,
+  jargon for the level, hedges, "So"/"And" sentence starters); a summary against targets
+  (130–150 wpm, under 3 fillers/min, 80%+ falling endings, no trailing off), the three
+  weakest answers and verbal habits used in two or more interviews; and a prompt to copy
+  into Claude for scored, detailed feedback. Interviews are saved in SQLite locally
+  (`interviews` table).
+
+Edit `interview_bank.yaml` to add personas or questions; it is checked against a schema
+when Interview mode opens, and any problem is shown with its place in the file.
+
 ## Two modes
 
 | | Local mode (default) | Cloud practice mode (`CLOUD_MODE=true`) |
