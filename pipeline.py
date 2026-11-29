@@ -2,6 +2,7 @@
 
 import logging
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,28 +50,35 @@ def process_take(
     recorder: dict[str, Any] | None = None,
     base_dir: Path | None = None,
     db: sqlite3.Connection | None = None,
+    on_step: Callable[[str], None] | None = None,
 ) -> TakeResult:
     """Run the full analysis for one recording.
 
     Cloud mode: files live in base_dir (a temp folder) and are always deleted afterwards,
     whether analysis succeeds or fails. Local mode: files are kept and results go to SQLite.
     recorder: what the browser recorder reported about the microphone track, if any.
+    on_step: called with a short label before each stage, for a progress display.
     """
+    step = on_step or (lambda label: None)
     original = None
     try:
         original = audio.save_recording(session_id, task.id, data, ext, base_dir=base_dir)
         recording = {"source": source, **audio.probe(original), **(recorder or {})}
         log.info("Recording for task %s: %s", task.id, recording)
+        step("Converting audio")
         wav = audio.convert_to_wav(original)
         duration = audio.wav_duration_s(wav)
         if recording.get("duration_s") is None:  # browser webm files carry no duration
             recording["duration_s"] = round(duration, 2)
+        step("Transcribing")
         transcript = transcribe(model, wav)
+        step("Measuring pauses")
         transcript.speech_segments = detect_speech(wav)
         analysis = compute_metrics(task, transcript, duration)
         analysis.details["recording"] = recording
         contour: list[tuple[float, float]] = []
         if not is_word_list(task):  # a list has no sentences; word clarity covers it instead
+            step("Analysing voice")
             voice, contour = run_voice_analysis(wav, transcript.words, task.id)
             analysis.details["voice"] = voice
             analysis.metrics.update(voice_metrics(voice))
@@ -86,6 +94,7 @@ def process_take(
             pitch_contour=contour,
         )
         if not cloud:
+            step("Saving")
             _store(db, session_id, task, result, original, wav)
         return result
     finally:

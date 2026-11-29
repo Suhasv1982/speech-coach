@@ -2,7 +2,13 @@
 
 Each question moves through phases: speaking (the interviewer reads it aloud) → thinking
 (a short countdown) → recording (the raw browser recorder, with the type's time limit as a
-guide) → answered. After the main answer, at most one follow-up goes through the same phases.
+guide counted down in the browser) → processing → answered. After the main answer, at most
+one follow-up goes through the same phases.
+
+A new recording is saved (session state and disk) before any analysis, then analysed in the
+main script run with nothing on the page that reruns it. If a rerun still stops the run, the
+next one starts the analysis again from the saved audio; errors wait for Retry, Re-record or
+Skip, and Next/Skip/End always work.
 """
 
 import json
@@ -47,7 +53,8 @@ log = logging.getLogger("speech_coach")
 THINK_S = 3
 RNG = random.Random()  # tests replace this with a seeded one
 
-PHASES = ("speaking", "thinking", "recording", "answered")
+PHASES = ("speaking", "thinking", "recording", "processing", "answered")
+SHORT_WORDS = 60  # transcript words shown in the inline result
 TILE_METRICS = ("duration_s", "words_per_minute", "fillers_per_minute", "falling_endings_pct")
 
 
@@ -62,7 +69,9 @@ def init_state() -> None:
     st.session_state.setdefault("iv_think_started", 0.0)
     st.session_state.setdefault("iv_record_started", 0.0)
     st.session_state.setdefault("iv_take", 1)  # bumped by "Re-record answer"
-    st.session_state.setdefault("iv_processed", {})  # recorder key -> file id analysed
+    st.session_state.setdefault("iv_processed", {})  # recorder key -> file id saved
+    # "<question id>:<part>" -> a saved answer waiting for analysis (bytes, path, error)
+    st.session_state.setdefault("iv_pending", {})
     st.session_state.setdefault("iv_temp_dir", None)  # cloud mode only
     st.session_state.setdefault("iv_history", [])  # uploaded earlier interview payloads
 
@@ -255,6 +264,7 @@ def begin(
     )
     st.session_state.iv_history = uploads
     st.session_state.iv_processed = {}
+    st.session_state.iv_pending = {}
     st.session_state.iv_page = "question"
     goto_question(0)
 
@@ -318,8 +328,23 @@ def show_text() -> None:
     st.session_state.iv_show_text = True
 
 
+def pending_key(question_id: str, part: str | None = None) -> str:
+    return f"{question_id}:{part or st.session_state.iv_part}"
+
+
+def drop_pending(question_id: str | None = None) -> None:
+    """Forget saved answers waiting for analysis (one question's, or all) and their files."""
+    pending: dict[str, dict[str, Any]] = st.session_state.iv_pending
+    for key in list(pending):
+        if question_id is None or key.split(":")[0] == question_id:
+            path = pending.pop(key).get("path")
+            if path and st.session_state.iv_temp_dir:  # cloud: keep nothing on disk
+                audio.cleanup(Path(path), audio.wav_path_for(Path(path)))
+
+
 def rerecord(iv: Interview, question_id: str) -> None:
     """Clear the current part's answer (a main answer also drops its follow-up)."""
+    st.session_state.iv_pending.pop(pending_key(question_id), None)
     answer = iv.answer(question_id)
     if st.session_state.iv_part == "follow":
         answer.follow_up_result = None
@@ -327,6 +352,29 @@ def rerecord(iv: Interview, question_id: str) -> None:
         iv.answers.pop(question_id, None)
     st.session_state.iv_take += 1
     set_phase("recording")
+
+
+def retry_analysis(question_id: str) -> None:
+    pending = st.session_state.iv_pending.get(pending_key(question_id))
+    if pending:
+        pending["error"] = None
+
+
+def next_question(iv: Interview, question_id: str) -> None:
+    """Next / Skip: always moves on, whatever state the current question is in."""
+    drop_pending(question_id)
+    index = st.session_state.iv_index
+    if not (iv.answers.get(question_id) and iv.answers[question_id].result):
+        iv.answers.pop(question_id, None)  # skipped: no half-finished answer in the report
+    if index >= len(iv.question_ids) - 1:
+        st.session_state.iv_page = "summary"
+    else:
+        goto_question(index + 1)
+
+
+def end_early() -> None:
+    drop_pending()
+    st.session_state.iv_page = "summary"
 
 
 @st.fragment(run_every=1)
@@ -338,50 +386,65 @@ def think_countdown() -> None:
     st.markdown(f"### 🤔 Think… {math.ceil(left)}")
 
 
-@st.fragment(run_every=1)
-def time_guide(limit_s: int) -> None:
-    elapsed = int(time.time() - st.session_state.iv_record_started)
-    remaining = max(0, limit_s - elapsed)
-    minutes, seconds = divmod(remaining, 60)
-    if remaining:
-        st.progress(
-            remaining / limit_s, text=f"⏱ Aim for {limit_s} s · {minutes}:{seconds:02d} left"
-        )
-    else:
-        st.progress(0.0, text=f"⏱ {limit_s} s guide reached: wrap up your answer.")
-
-
 def recorder_info(uploaded) -> dict | None:
     if not isinstance(uploaded, recorder.Recording):
         return None
     return {"browser_seconds": uploaded.seconds, **uploaded.settings}
 
 
-def analyse(bank: Bank, iv: Interview, question: Question, uploaded, get_model, cloud: bool):
-    """Run the assessment pipeline on one answer; returns the TakeResult or None."""
-    followup = st.session_state.iv_part == "follow"
+def base_dir(cloud: bool) -> Path | None:
+    return Path(st.session_state.iv_temp_dir) if cloud else None
+
+
+def save_pending(bank: Bank, iv: Interview, question: Question, recording, cloud: bool) -> None:
+    """Keep a new answer safe before any analysis: in session state and on disk.
+
+    The recorder's value exists only on the run right after recording stops, so a rerun
+    during the (long) analysis would otherwise lose it.
+    """
+    part = st.session_state.iv_part
+    data = recording.getvalue()
+    ext = Path(recording.name).suffix or ".wav"
+    task = question_task(bank, question, part == "follow")
+    path = audio.save_recording(iv.id, task.id, data, ext, base_dir=base_dir(cloud))
+    st.session_state.iv_pending[pending_key(question.id)] = {
+        "part": part,
+        "data": data,
+        "ext": ext,
+        "recorder": recorder_info(recording),
+        "path": str(path),
+        "error": None,
+    }
+    widget = f"{question.id}:{part}:{st.session_state.iv_take}"
+    st.session_state.iv_processed[widget] = recording.file_id
+    log.info("Interview answer %s saved (%d bytes); analysing", pending_key(question.id), len(data))
+    set_phase("processing")
+
+
+def run_pipeline(bank, iv, question, pending, get_model, cloud, step):
+    """The analysis itself: (TakeResult, checklist, follow-up) for a saved answer."""
+    followup = pending["part"] == "follow"
+    step("Loading speech model")
     model_name, compute_type = config.whisper_settings()
     model = get_model(model_name, compute_type)
-    try:
-        with st.spinner("Analysing your answer…"):
-            return process_take(
-                task=question_task(bank, question, followup),
-                session_id=iv.id,
-                data=uploaded.getvalue(),
-                ext=Path(uploaded.name).suffix or ".wav",
-                source="mic",
-                model=model,
-                model_label=f"{model_name} ({compute_type})",
-                cloud=cloud,
-                base_dir=Path(st.session_state.iv_temp_dir) if cloud else None,
-                recorder=recorder_info(uploaded),
-            )
-    except audio.ConversionError as err:
-        st.error(f"That recording could not be read as audio. {err}")
-    except Exception:
-        log.exception("Analysis failed for interview question %s", question.id)
-        st.error("Something went wrong while analysing this answer. Please record it again.")
-    return None
+    result = process_take(
+        task=question_task(bank, question, followup),
+        session_id=iv.id,
+        data=pending["data"],
+        ext=pending["ext"],
+        source="mic",
+        model=model,
+        model_label=f"{model_name} ({compute_type})",
+        cloud=cloud,
+        base_dir=base_dir(cloud),
+        recorder=pending["recorder"],
+        on_step=step,
+    )
+    checklist, follow = None, None
+    if not followup:
+        step("Choosing follow-up")
+        checklist, follow = pick_follow_up(bank, iv, question, result)
+    return result, checklist, follow
 
 
 def pick_follow_up(bank: Bank, iv: Interview, question: Question, result: TakeResult):
@@ -405,37 +468,92 @@ def save_progress(iv: Interview, cloud: bool) -> None:
             storage.update_interview(conn, iv.id, question_ids=iv.answered_ids())
 
 
-def handle_recording(bank, iv, question, recording, get_model, cloud) -> None:
-    widget = f"{question.id}:{st.session_state.iv_part}:{st.session_state.iv_take}"
-    if st.session_state.iv_processed.get(widget) == recording.file_id:
+def error_message(err: Exception) -> str:
+    if isinstance(err, audio.ConversionError):
+        return f"Your answer could not be analysed: the recording could not be read as audio. {err}"
+    return f"Your answer could not be analysed ({type(err).__name__}: {err})."
+
+
+def process_pending(bank, iv, question, get_model, cloud) -> None:
+    """Analyse the saved answer in the main script run; safe to run again after a rerun.
+
+    A rerun that stops this run part-way (Streamlit raises a BaseException for that, which
+    the except below doesn't catch) leaves the saved answer in place, so the next run starts
+    the analysis again. Errors stop here and wait for Retry, Re-record or Skip.
+    """
+    key = pending_key(question.id)
+    pending = st.session_state.iv_pending.get(key)
+    if pending is None:  # nothing saved (e.g. the session was reset): record again
+        set_phase("recording")
+        st.rerun()
+    if pending["error"] is None:
+        with st.status("Analysing your answer…", expanded=True) as status:
+            try:
+                outcome = run_pipeline(
+                    bank, iv, question, pending, get_model, cloud, lambda s: status.write(f"{s}…")
+                )
+            except Exception as err:
+                log.exception("Analysis failed for interview answer %s", key)
+                pending["error"] = error_message(err)
+                status.update(label="Analysis failed", state="error", expanded=False)
+                outcome = None
+            else:
+                if outcome is not None:
+                    status.update(label="Answer analysed", state="complete", expanded=False)
+    if pending["error"] is not None:
+        st.error(pending["error"], icon="⚠️")
+        left, right = st.columns(2)
+        left.button("Retry analysis", on_click=retry_analysis, args=(question.id,), key="iv_retry")
+        right.button(
+            "Re-record answer", on_click=rerecord, args=(iv, question.id), key="iv_rerec_err"
+        )
         return
-    result = analyse(bank, iv, question, recording, get_model, cloud)
-    if result is None:
+    if outcome is None:  # still working (only when the pipeline is replaced in tests)
         return
-    st.session_state.iv_processed[widget] = recording.file_id
+    store_outcome(iv, question, outcome, cloud)
+    st.session_state.iv_pending.pop(key, None)
+    st.rerun()
+
+
+def store_outcome(iv: Interview, question: Question, outcome, cloud: bool) -> None:
+    result, checklist, follow = outcome
     answer = iv.answer(question.id)
     if st.session_state.iv_part == "follow":
         answer.follow_up_result = result
         set_phase("answered")
+        return
+    answer.result = result
+    answer.follow_up_result = None
+    answer.checklist, answer.follow_up = checklist, follow
+    save_progress(iv, cloud)
+    if follow:
+        st.session_state.iv_part = "follow"
+        st.session_state.iv_show_text = False
+        st.session_state.iv_take = 1
+        set_phase("speaking")
     else:
-        answer.result = result
-        answer.follow_up_result = None
-        answer.checklist, answer.follow_up = pick_follow_up(bank, iv, question, result)
-        save_progress(iv, cloud)
-        if answer.follow_up:
-            st.session_state.iv_part = "follow"
-            st.session_state.iv_show_text = False
-            st.session_state.iv_take = 1
-            set_phase("speaking")
+        set_phase("answered")
+
+
+def answer_card(title: str, result: TakeResult, follow_up: str | None, asker: str) -> None:
+    """A short result right after an answer: transcript, pace, fillers, endings, follow-up."""
+    words = result.transcript.split()
+    short = " ".join(words[:SHORT_WORDS]) + (" …" if len(words) > SHORT_WORDS else "")
+    st.markdown(f"**{title}** · {result.duration_s:.0f} s")
+    st.markdown(f"> {short}" if words else "> _(no words recognised)_")
+    if len(words) > SHORT_WORDS:
+        with st.expander("Full transcript"):
+            st.write(result.transcript)
+    columns = st.columns(len(TILE_METRICS))
+    for column, name in zip(columns, TILE_METRICS, strict=True):
+        if name in result.metrics:
+            column.metric(*format_metric(name, result.metrics[name]))
         else:
-            set_phase("answered")
-    st.rerun()
-
-
-def result_tiles(result: TakeResult) -> None:
-    shown = [(n, result.metrics[n]) for n in TILE_METRICS if n in result.metrics]
-    for column, (name, value) in zip(st.columns(len(shown) or 1), shown, strict=False):
-        column.metric(*format_metric(name, value))
+            column.metric(format_metric(name, 0)[0], "–")
+    for warning in result.warnings:
+        st.warning(warning, icon="⚠️")
+    if follow_up:
+        st.markdown(f"**Follow-up from {asker}:** {follow_up}")
 
 
 def question_page(bank: Bank, cloud: bool, get_model) -> None:
@@ -446,6 +564,7 @@ def question_page(bank: Bank, cloud: bool, get_model) -> None:
     question = bank.question(iv.question_ids[index])
     persona = bank.persona(question.persona_id)
     total = len(iv.question_ids)
+    answer = iv.answers.get(question.id)
 
     st.progress(index / total, text=f"Question {index + 1} of {total}")
     if index == 0 and iv.reused:
@@ -453,12 +572,19 @@ def question_page(bank: Bank, cloud: bool, get_model) -> None:
             f"{iv.reused} question(s) come from recent interviews: not enough new ones left."
         )
     st.subheader(f"{persona.name} · {persona.title}")
-    if part == "follow":
+
+    # The main answer's result stays on screen while its follow-up is asked and answered.
+    if part == "follow" and answer and answer.result:
+        answer_card("Your answer", answer.result, answer.follow_up.text, persona.name)
+        st.divider()
         st.caption("Follow-up question")
 
     text = current_text(bank, iv)
     text_visible = not iv.settings.hide_text or st.session_state.iv_show_text
 
+    # Only the speaking and thinking phases render anything that reruns the page by itself
+    # (the speech component, the countdown fragment). Recording counts down in the browser,
+    # and processing renders nothing that reruns, so the analysis isn't interrupted.
     if phase == "speaking":
         event = speaker.speak(
             key=f"spk_{iv.id}_{question.id}_{part}",
@@ -477,14 +603,17 @@ def question_page(bank: Bank, cloud: bool, get_model) -> None:
     if text_visible:
         st.info(text, icon="💬")
 
-    buttons = st.columns(3)
-    buttons[0].button("🔁 Repeat question", on_click=repeat_question, key="iv_repeat")
-    if not text_visible:
-        buttons[1].button("Show question text", on_click=show_text, key="iv_show")
-    if phase == "speaking":
-        buttons[2].button(
-            "Start answering", on_click=set_phase, args=("thinking",), key="iv_skip_speech"
-        )
+    if phase in ("speaking", "thinking", "recording"):
+        buttons = st.columns(3)
+        buttons[0].button("🔁 Repeat question", on_click=repeat_question, key="iv_repeat")
+        if not text_visible:
+            buttons[1].button("Show question text", on_click=show_text, key="iv_show")
+        if phase == "speaking":
+            buttons[2].button(
+                "Start answering", on_click=set_phase, args=("thinking",), key="iv_skip_speech"
+            )
+    elif not text_visible:
+        st.button("Show question text", on_click=show_text, key="iv_show")
 
     if phase == "thinking":
         if time.time() - st.session_state.iv_think_started >= THINK_S:
@@ -494,37 +623,48 @@ def question_page(bank: Bank, cloud: bool, get_model) -> None:
             think_countdown()
 
     if phase == "recording":
-        time_guide(bank.time_limit(question.type))
         key = f"mic_{iv.id}_{question.id}_{part}_{st.session_state.iv_take}"
-        recording = recorder.raw_recorder(key=key)
-        if recording is not None:
-            handle_recording(bank, iv, question, recording, get_model, cloud)
+        recording = recorder.raw_recorder(key=key, guide_s=bank.time_limit(question.type))
+        widget = f"{question.id}:{part}:{st.session_state.iv_take}"
+        if recording is not None and st.session_state.iv_processed.get(widget) != recording.file_id:
+            save_pending(bank, iv, question, recording, cloud)
+            st.rerun()
 
-    answer = iv.answers.get(question.id)
+    work = st.container()  # the analysis shows here, above the navigation
+
     if phase == "answered" and answer:
         result = answer.follow_up_result if part == "follow" else answer.result
         if result:
-            st.success(f"Answer recorded: {result.duration_s:.0f} s")
-            for warning in result.warnings:
-                st.warning(warning, icon="⚠️")
-            result_tiles(result)
+            title = "Your follow-up answer" if part == "follow" else "Your answer"
+            answer_card(title, result, None, persona.name)
         st.button("Re-record answer", on_click=rerecord, args=(iv, question.id), key="iv_rerecord")
-        last = index == total - 1
-        if st.button(
-            "Finish interview →" if last else "Next question →", type="primary", key="iv_next"
-        ):
-            if last:
-                st.session_state.iv_page = "summary"
-            else:
-                goto_question(index + 1)
-            st.rerun()
 
+    # Navigation renders in every phase (also while analysing or after an error).
     st.divider()
-    st.button("End interview now", on_click=end_early, key="iv_end")
+    last = index == total - 1
+    nav, end = st.columns(2)
+    if answer and answer.result:
+        nav.button(
+            "Finish interview →" if last else "Next question →",
+            type="primary",
+            on_click=next_question,
+            args=(iv, question.id),
+            key="iv_next",
+        )
+    else:
+        failed = (st.session_state.iv_pending.get(pending_key(question.id)) or {}).get("error")
+        nav.button(
+            "Skip to next question" if failed else "Skip question",
+            on_click=next_question,
+            args=(iv, question.id),
+            key="iv_skip",
+        )
+    end.button("End interview now", on_click=end_early, key="iv_end")
 
-
-def end_early() -> None:
-    st.session_state.iv_page = "summary"
+    # The long work comes last, so every button above is already on screen.
+    if phase == "processing":
+        with work:
+            process_pending(bank, iv, question, get_model, cloud)
 
 
 # ---------------------------------------------------------------------------------------
@@ -542,21 +682,29 @@ def history_payloads(iv: Interview, cloud: bool) -> list[dict[str, Any]]:
 def summary_page(bank: Bank, cloud: bool, go_home: Callable[[], None]) -> None:
     iv: Interview = st.session_state.iv
     mode = "cloud" if cloud else "local"
-    payload = interview_report.build_payload(
-        bank, iv, mode=mode, history=history_payloads(iv, cloud)
-    )
-    report_md = interview_report.build_markdown(payload)
-    metrics_json = interview_report.build_json(payload)
-    if not cloud:
-        config.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-        (config.REPORTS_DIR / f"interview-{iv.id}.md").write_text(report_md, encoding="utf-8")
-        (config.REPORTS_DIR / f"interview-{iv.id}.json").write_text(metrics_json, encoding="utf-8")
-        with closing(storage.connect()) as conn:
-            storage.update_interview(
-                conn, iv.id, question_ids=iv.answered_ids(), report=json.loads(metrics_json)
-            )
-
     st.header("Interview summary")
+    try:
+        payload = interview_report.build_payload(
+            bank, iv, mode=mode, history=history_payloads(iv, cloud)
+        )
+        report_md = interview_report.build_markdown(payload)
+        metrics_json = interview_report.build_json(payload)
+        if not cloud:
+            config.REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+            (config.REPORTS_DIR / f"interview-{iv.id}.md").write_text(report_md, encoding="utf-8")
+            (config.REPORTS_DIR / f"interview-{iv.id}.json").write_text(
+                metrics_json, encoding="utf-8"
+            )
+            with closing(storage.connect()) as conn:
+                storage.update_interview(
+                    conn, iv.id, question_ids=iv.answered_ids(), report=json.loads(metrics_json)
+                )
+    except Exception as err:
+        log.exception("Interview report failed for %s", iv.id)
+        st.error(f"The report could not be built ({type(err).__name__}: {err}).", icon="⚠️")
+        finish_button(iv, cloud, go_home)
+        return
+
     persona = payload["persona"]
     st.caption(
         f"{persona['name']}, {persona['title']} · {payload['level']} level · "
@@ -588,6 +736,10 @@ def summary_page(bank: Bank, cloud: bool, go_home: Callable[[], None]) -> None:
     )
     st.code(interview_report.claude_prompt(payload, bank), language=None, wrap_lines=True)
 
+    finish_button(iv, cloud, go_home)
+
+
+def finish_button(iv: Interview, cloud: bool, go_home: Callable[[], None]) -> None:
     if st.button("Finish", type="primary", key="iv_finish"):
         if not cloud:
             with closing(storage.connect()) as conn:

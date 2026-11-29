@@ -30,7 +30,7 @@ def mocked_io(monkeypatch, sample_wav):
     monkeypatch.setattr(interview_ui, "THINK_S", 0)
     monkeypatch.setattr(interview_ui, "RNG", random.Random(7))
     monkeypatch.setattr(
-        recorder, "raw_recorder", lambda key: recorder.Recording(data=wav, mime="audio/wav")
+        recorder, "raw_recorder", lambda key, **kw: recorder.Recording(data=wav, mime="audio/wav")
     )
     monkeypatch.setattr(
         speech_model,
