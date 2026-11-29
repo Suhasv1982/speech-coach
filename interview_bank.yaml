@@ -137,9 +137,10 @@ personas:
 # Follow-up rules, checked in order after each answer. The first rule that
 # matches (and is allowed for the persona's level) is asked, at most one
 # follow-up per question. {persona_title} is filled in at run time.
+# priority_by_level (below) can change the order for a level.
 follow_ups:
   - id: no_number
-    when: "answer contains no number, percentage, amount or time period"
+    when: "answer has no result number: a percentage, money, a count with a unit (400 reports), or a time period tied to a change (cut by 3 hours, pays back in 18 months); a bare horizon like 'three to four years' doesn't count"
     applies_to_types: [behavioral, decision, approach]
     text:
       - "What was the measurable impact of that?"
@@ -196,6 +197,14 @@ follow_ups:
         - "What's the risk if you're wrong?"
         - "What would you need from me to make that happen?"
         - "Why now, and not next year?"
+
+# Optional: the order in which follow-up rules are checked, per persona level.
+# Each list must name every rule exactly once. Levels not listed use the order of
+# follow_ups above. Directors and executives care more about jargon than about
+# "what did you personally do", so too_technical comes before no_personal_role.
+priority_by_level:
+  director: [no_number, too_technical, no_personal_role, too_long, no_recommendation, hedging, persona_probe]
+  executive: [no_number, too_technical, no_personal_role, too_long, no_recommendation, hedging, persona_probe]
 
 jargon_terms:
   - databricks

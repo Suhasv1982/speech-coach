@@ -36,7 +36,11 @@ off, pitch range).
   interviews (from SQLite locally; in cloud mode, upload earlier interview JSON reports).
 - **Follow-ups:** after each answer the rules in `follow_ups` are checked in order (no
   number, no personal role, too long, too technical, no recommendation, hedging, then a
-  random persona probe) and at most one follow-up is asked and recorded.
+  random persona probe) and at most one follow-up is asked and recorded. `priority_by_level`
+  can change the order per level: director and executive panels check *too technical*
+  before *no personal role*. *No number* looks only at result numbers: percentages, money,
+  counts with a unit ("400 reports") and time periods tied to a change ("cut by 3 hours",
+  "pays back in 18 months"); a bare horizon such as "three to four years" doesn't count.
 - **Smart follow-ups (optional):** with `ANTHROPIC_API_KEY` set (secret or env), a toggle
   lets Claude write the follow-up in the persona's voice (model `claude-opus-5-5`, override
   with `ANTHROPIC_MODEL`); any error falls back to the rules. Without a key the toggle is

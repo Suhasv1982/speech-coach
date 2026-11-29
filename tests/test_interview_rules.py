@@ -39,7 +39,7 @@ def follow(qid, text, duration_s=60.0, level=None, seed=0):
         ("Revenue doubled and the team grew to a dozen.", ["doubled", "dozen"]),
         ("We delivered it within a quarter.", ["a quarter"]),
         ("Savings of $2M last year.", ["2m", "last year"]),
-        ("We moved 40% of the reports.", ["40"]),
+        ("We moved 40% of the reports.", ["40%"]),
     ],
 )
 def test_numbers_include_spelled_out_forms(text, expected):
@@ -52,6 +52,47 @@ def test_numbers_include_spelled_out_forms(text, expected):
 )
 def test_bare_one_is_not_a_number(text):
     assert rules.numbers_mentioned(text) == []
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("We cut costs by forty percent.", ["forty percent"]),
+        ("Processing time fell by about like 30%.", ["30%"]),
+        ("A two million dollar investment.", ["two million"]),
+        ("Savings of $2M a year.", ["2m", "a year"]),
+        ("We moved 400 reports with 20 engineers.", ["400 reports", "20 engineers"]),
+        ("We cut the batch by 3 hours.", ["3 hours"]),
+        ("Runtime went from 6 hours to 2.", ["6 hours"]),
+        ("It pays back in 18 months.", ["18 months"]),
+        ("Reports now arrive 2 hours earlier.", ["2 hours"]),
+        ("We delivered it within 90 days.", ["90 days"]),
+        ("Revenue doubled.", ["doubled"]),
+        ("We reloaded hundreds of reports.", ["hundreds of reports"]),
+        ("The data loads half an hour earlier.", ["half an hour"]),
+    ],
+)
+def test_result_numbers(text, expected):
+    assert rules.result_numbers(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "I'd plan for three to four years down the lane.",
+        "Next quarter we start the first phase.",
+        "We started the program in 2024.",
+        "It took two weeks of slippage to recover.",
+        "No one on the team had done it.",
+    ],
+)
+def test_horizons_phases_and_years_are_not_results(text):
+    assert rules.result_numbers(text) == []
+
+
+def test_from_needs_a_to_to_count_as_a_result():
+    assert rules.result_numbers("Feedback from 3 months of interviews.") == []
+    assert rules.result_numbers("Down from 3 months to a week.") == ["3 months", "a week"]
 
 
 @pytest.mark.parametrize(
@@ -108,9 +149,14 @@ def test_no_number_fires_without_numbers():
     assert rule.text in BANK.follow_ups[0].texts
 
 
-def test_no_number_quiet_with_a_spelled_number():
-    rule = follow("dh3", "I led the team and we recovered two weeks of slippage.", seed=1)
+def test_no_number_quiet_with_a_spelled_result():
+    rule = follow("dh3", "I led the team and we cut two weeks of slippage.", seed=1)
     assert rule is None or rule.rule_id != "no_number"
+
+
+def test_no_number_fires_on_a_duration_without_a_result():
+    rule = follow("dh3", "I led the team and we recovered two weeks of slippage.")
+    assert rule.rule_id == "no_number"
 
 
 def test_no_number_only_for_its_types():
@@ -141,7 +187,7 @@ def test_too_long_by_time():
     assert rule is None or rule.rule_id != "too_long"
 
 
-JARGON = "I'd recommend we move the Spark pipeline to Delta Lake with Unity Catalog in 2025."
+JARGON = "I'd recommend we move the Spark pipeline to Delta Lake with Unity Catalog: 20% cheaper."
 
 
 def test_too_technical_for_director_and_executive_only():
@@ -151,9 +197,8 @@ def test_too_technical_for_director_and_executive_only():
 
 
 def test_no_recommendation_for_decisions():
-    assert follow("pa4", "Governance matters a great deal, in 2025 more than ever.").rule_id == (
-        "no_recommendation"
-    )
+    text = "Governance matters a great deal: it saved us 30 percent last year."
+    assert follow("pa4", text).rule_id == "no_recommendation"
     rule = follow("pa4", "I'd choose Unity Catalog, it saved us 30 percent.", seed=1)
     assert rule is None or rule.rule_id != "no_recommendation"
 
@@ -233,52 +278,58 @@ def test_checklist_reports_jargon_against_level():
 
 
 def matching(qid: str, text: str, level: str) -> list[str]:
-    """Every rule (except the random persona probe) that matches, in file order."""
+    """Every rule except the random persona probe that matches, in the level's order."""
     f = facts(qid, text, level=level)
     question = BANK.question(qid)
     return [
         rule.id
-        for rule in BANK.follow_ups
+        for rule in BANK.rules_for(level)
         if rule.id != "persona_probe"
         and rule.applies(question.type, level)
         and rules.RULES[rule.id](f, random.Random(0))
     ]
 
 
-def test_real_answer_without_impact_numbers():
+def test_real_answer_without_numbers_triggers_no_number():
     text = real_transcript("no_numbers.txt")
-    # The only number is a time horizon, "three to four years down the lane". A time period
-    # counts as a number (see the no_number rule), so no_number does not fire.
+    # "three to four years down the lane" is a horizon, not a result.
     assert rules.numbers_mentioned(text) == ["three", "four"]
-    assert matching("vp2", text, "director") == []  # approach: roadmap answer
-    # "I want to figure out…" is not a first-person action, so a behavioral question
-    # gets the personal-role follow-up.
-    assert not rules.has_first_person_action(text, BANK.action_verbs)
-    assert follow("dh2", text).rule_id == "no_personal_role"
-    assert rules.hedge_hits(text) == ["i just want", "i just want"]
+    assert rules.result_numbers(text) == []
+    assert follow("vp2", text).rule_id == "no_number"  # approach, director
+    assert follow("dh2", text).rule_id == "no_number"  # behavioral, architect: before personal role
+    assert follow("cf3", text).rule_id == "no_number"  # approach, executive
 
 
 def test_real_300_word_answer_is_too_long():
     text = real_transcript("long_300_words.txt")
     f = facts("dh2", text)
     assert f.word_count > rules.LONG_ANSWER_WORDS
-    assert f.first_person_action  # "I built out something like a medallion…"
-    assert "eight" in f.numbers and "half" in f.numbers  # spelled-out numbers
+    assert f.first_person_action  # "I built out something like a medallion..."
+    assert "eight hours" in f.result_numbers  # "eight hours or six hours later than the SLA"
     assert matching("dh2", text, "architect") == ["too_long"]
     assert follow("dh2", text).rule_id == "too_long"
 
 
-def test_real_jargon_heavy_answer():
+def test_real_jargon_heavy_answer_as_behavioral():
     text = real_transcript("jargon_heavy.txt")
-    assert "30" in rules.numbers_mentioned(text)  # "about like 30%": no_number stays quiet
-    terms = set(rules.jargon_hits(text, BANK.jargon_terms))
-    assert {"medallion", "bronze", "silver", "gold"} <= terms
-    # Approach questions at director and executive level: only too_technical fires.
-    assert matching("vp2", text, "director") == ["too_technical"]
-    assert matching("cf3", text, "executive") == ["too_technical"]
-    assert follow("cf3", text).rule_id == "too_technical"
-    # At architect level jargon is expected, so it doesn't fire there.
-    assert "too_technical" not in matching("pa8", text, "architect")
-    # On a behavioral question no_personal_role matches first: Whisper wrote
-    # "So, the design is new data platform" (likely "So I designed…"), so no "I + verb".
-    assert matching("vp7", text, "director") == ["no_personal_role", "too_technical"]
+    assert rules.result_numbers(text) == ["30%"]  # "fell by about like 30%": no_number quiet
+    assert {"medallion", "bronze", "silver", "gold"} <= set(
+        rules.jargon_hits(text, BANK.jargon_terms)
+    )
+    # Whisper wrote "So, the design is new data platform" (likely "So I designed..."), so
+    # there is no "I + verb": no_personal_role matches at every level.
+    assert follow("dh2", text).rule_id == "no_personal_role"  # architect
+    assert follow("pa5", text).rule_id == "no_personal_role"  # architect
+    # Directors and executives check too_technical first (priority_by_level).
+    assert matching("vp7", text, "director") == ["too_technical", "no_personal_role"]
+    assert follow("vp7", text).rule_id == "too_technical"  # director
+    assert follow("ce6", text).rule_id == "too_technical"  # executive
+
+
+def test_real_jargon_heavy_answer_as_approach():
+    text = real_transcript("jargon_heavy.txt")
+    assert follow("vp2", text).rule_id == "too_technical"  # director
+    assert follow("cf3", text).rule_id == "too_technical"  # executive
+    # too_technical only applies to director and executive panels (applies_to_levels), so
+    # an architect gets no rule-based follow-up here, only the random persona probe.
+    assert matching("pa8", text, "architect") == []

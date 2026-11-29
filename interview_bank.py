@@ -95,6 +95,11 @@ SCHEMA: dict[str, Any] = {
         },
         "jargon_terms": _STRINGS,
         "action_verbs": _TEXTS,
+        "priority_by_level": {
+            "type": "object",
+            "propertyNames": {"enum": list(LEVELS)},
+            "additionalProperties": {**_TEXTS, "uniqueItems": True},
+        },
     },
 }
 
@@ -150,6 +155,8 @@ class Bank:
     follow_ups: tuple[FollowUpRule, ...]
     jargon_terms: tuple[str, ...]
     action_verbs: tuple[str, ...]
+    # level -> rule ids in the order they are checked; levels not listed use file order
+    priority_by_level: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def persona(self, persona_id: str) -> Persona:
         return next(p for p in self.personas if p.id == persona_id)
@@ -159,6 +166,14 @@ class Bank:
 
     def time_limit(self, question_type: str) -> int:
         return self.time_limits_s[question_type]
+
+    def rules_for(self, level: str) -> tuple[FollowUpRule, ...]:
+        """Follow-up rules in the order they are checked for this persona level."""
+        order = self.priority_by_level.get(level)
+        if not order:
+            return self.follow_ups
+        by_id = {rule.id: rule for rule in self.follow_ups}
+        return tuple(by_id[rule_id] for rule_id in order)
 
 
 def _where(path) -> str:
@@ -221,6 +236,14 @@ def _cross_check(data: dict[str, Any]) -> list[str]:
                 levels = rule.get("applies_to_levels")
                 if levels is None or level in levels:
                     problems.append(f"{where}.by_level: no wording for level '{level}'")
+    for level, order in data.get("priority_by_level", {}).items():
+        where = f"priority_by_level.{level}"
+        unknown = [r for r in order if r not in rule_ids]
+        missing = [r for r in rule_ids if r not in order]
+        if unknown:
+            problems.append(f"{where}: unknown rule id(s) {', '.join(unknown)}")
+        if missing:
+            problems.append(f"{where}: must list every rule; missing {', '.join(missing)}")
     return problems
 
 
@@ -283,6 +306,7 @@ def _build(data: dict[str, Any]) -> Bank:
         follow_ups=rules,
         jargon_terms=tuple(t.lower() for t in data["jargon_terms"]),
         action_verbs=tuple(v.lower() for v in data.get("action_verbs", DEFAULT_ACTION_VERBS)),
+        priority_by_level={k: tuple(v) for k, v in data.get("priority_by_level", {}).items()},
     )
 
 

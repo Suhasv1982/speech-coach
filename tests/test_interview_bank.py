@@ -130,3 +130,45 @@ def test_voice_is_optional():
     data = real_data()
     del data["personas"][0]["voice"]
     assert parse(data).personas[0].voice is None
+
+
+def test_priority_by_level_orders_rules_per_level():
+    bank = load_bank()
+    director = [r.id for r in bank.rules_for("director")]
+    assert director.index("too_technical") < director.index("no_personal_role")
+    assert [r.id for r in bank.rules_for("executive")] == director
+    architect = [r.id for r in bank.rules_for("architect")]
+    assert architect == [r.id for r in bank.follow_ups]  # file order
+    assert architect.index("no_personal_role") < architect.index("too_technical")
+
+
+def test_priority_by_level_is_optional():
+    data = real_data()
+    del data["priority_by_level"]
+    bank = parse(data)
+    assert bank.rules_for("director") == bank.follow_ups
+
+
+def test_priority_must_list_every_rule():
+    data = real_data()
+    data["priority_by_level"]["director"].remove("hedging")
+    with pytest.raises(InterviewBankError, match=r"priority_by_level.director: must list every"):
+        parse(data)
+
+
+def test_priority_rejects_unknown_and_duplicate_rules():
+    data = real_data()
+    data["priority_by_level"]["executive"].append("typo_rule")
+    with pytest.raises(InterviewBankError, match=r"unknown rule id\(s\) typo_rule"):
+        parse(data)
+    data = real_data()
+    data["priority_by_level"]["executive"].append("hedging")
+    with pytest.raises(InterviewBankError, match=r"priority_by_level\.executive: .* non-unique"):
+        parse(data)
+
+
+def test_priority_rejects_unknown_level():
+    data = real_data()
+    data["priority_by_level"]["intern"] = ["no_number"]
+    with pytest.raises(InterviewBankError, match=r"priority_by_level"):
+        parse(data)

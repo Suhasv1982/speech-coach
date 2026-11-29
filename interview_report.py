@@ -37,7 +37,11 @@ INTERVIEW_DEFINITIONS = (
     "_Content checks are simple text heuristics on the transcript. The first sentence "
     "answers the question when it has a recommendation, a number or one of the question's "
     "key words. Numbers include spelled-out ones (“forty percent”), words like half or "
-    "twice, and time periods (“a quarter”); a bare “one” is not counted. The structure check "
+    "twice, and time periods (“a quarter”); a bare “one” is not counted. Result numbers are "
+    "the ones that state an outcome: a percentage, money, a count with a unit (“400 "
+    "reports”), or a time period within about six words of a result word such as cut, saved, "
+    "earlier, pays back or from … to; a bare horizon (“three to four years”) or a year is not "
+    "a result. The no-number follow-up looks only at result numbers. The structure check "
     "looks for marker phrases for each part of the type's structure and whether they come in "
     "order. Jargon is counted against the bank's jargon list; for director and executive "
     "panels three or more terms is flagged. Hedges: “I think maybe”, “kind of”, “sort of”, "
@@ -305,8 +309,13 @@ def checklist_lines(checklist: Mapping[str, Any], level: str) -> list[str]:
             f"{state}: {parts}"
         )
     numbers = checklist["numbers"]
+    results = checklist.get("result_numbers", [])
     lines.append(
         f"- **Numbers mentioned:** {', '.join(numbers)}" if numbers else "- **Numbers:** none"
+    )
+    lines.append(
+        f"- {_tick(bool(results))} **Result numbers:** "
+        + (", ".join(results) if results else "none (no measurable result)")
     )
     jargon = checklist["jargon"]
     shown = f" ({', '.join(jargon['terms'])})" if jargon["terms"] else ""
