@@ -23,8 +23,14 @@ def facts(qid: str, text: str, duration_s: float = 60.0, level: str | None = Non
     return rules.answer_facts(BANK, question, level, text, duration_s)
 
 
+def rule(rule_id: str, bank=BANK):
+    return next(r for r in bank.follow_ups if r.id == rule_id)
+
+
 def follow(qid, text, duration_s=60.0, level=None, seed=0):
-    return rules.choose_follow_up(BANK, facts(qid, text, duration_s, level), random.Random(seed))
+    restatement = BANK.question(qid).restatement
+    f = facts(qid, text, duration_s, level)
+    return rules.choose_follow_up(BANK, f, random.Random(seed), "", restatement)
 
 
 # --- Features ---------------------------------------------------------------------------
@@ -144,9 +150,9 @@ def test_sentence_starters():
 
 
 def test_no_number_fires_without_numbers():
-    rule = follow("dh3", "I led the team and we recovered the plan by talking to everyone.")
-    assert rule.rule_id == "no_number"
-    assert rule.text in BANK.follow_ups[0].texts
+    chosen = follow("dh3", "I led the team and we recovered the plan by talking to everyone.")
+    assert chosen.rule_id == "no_number"
+    assert chosen.text in rule("no_number").texts
 
 
 def test_no_number_quiet_with_a_spelled_result():
@@ -226,8 +232,7 @@ def test_rules_are_checked_in_file_order():
 
 def test_persona_title_is_filled_in():
     bank = load_bank()
-    rule = bank.follow_ups[0]
-    object.__setattr__(rule, "texts", ("As {persona_title}, I want a number.",))
+    object.__setattr__(rule("no_number", bank), "texts", ("As {persona_title}, I want a number.",))
     chosen = rules.choose_follow_up(bank, facts("dh3", "We talked a lot."), random.Random(0), "CFO")
     assert chosen.text == "As CFO, I want a number."
 
@@ -333,3 +338,165 @@ def test_real_jargon_heavy_answer_as_approach():
     # too_technical only applies to director and executive panels (applies_to_levels), so
     # an architect gets no rule-based follow-up here, only the random persona probe.
     assert matching("pa8", text, "architect") == []
+
+
+# --- Refinements from the 2026-11-29 run -------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The framework reads two metadata tables at startup.",
+        "We have three layers and five domains.",
+        "I built 2 pipelines for the team.",
+    ],
+)
+def test_counts_of_things_are_not_results_on_their_own(text):
+    assert rules.result_numbers(text) == []
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("We cut it from six metadata tables to two.", ["six metadata tables"]),
+        ("That reduced the job to two metadata tables.", ["two metadata tables"]),
+        ("We now serve 3000 users.", ["3000 users"]),
+        ("It runs 400 reports a night.", ["400 reports"]),
+        ("We hired 20 engineers.", ["20 engineers"]),
+    ],
+)
+def test_counts_near_a_result_word_or_of_an_outcome_are_results(text, expected):
+    assert rules.result_numbers(text) == expected
+
+
+def test_metadata_tables_answer_still_gets_no_number():
+    text = "I designed the framework so it reads two metadata tables and runs every source."
+    assert follow("dh3", text).rule_id == "no_number"
+
+
+def intro_first(text: str) -> dict:
+    return rules.first_sentence_check(BANK.question("pa1"), text)
+
+
+@pytest.mark.parametrize(
+    "text, judged",
+    [
+        (
+            "Hi, I'm Sam Patel. I've designed data platforms for fifteen years.",
+            "I've designed data platforms for fifteen years.",
+        ),
+        (
+            "Hello everyone, thanks for having me. I design data platforms in healthcare.",
+            "I design data platforms in healthcare.",
+        ),
+        (
+            "Hi, I'm Sam, and I've designed data platforms for fifteen years.",
+            "and I've designed data platforms for fifteen years.",
+        ),
+    ],
+)
+def test_intro_greeting_is_skipped(text, judged):
+    first = intro_first(text)
+    assert first["text"] == judged
+    assert first["after_greeting"]
+    assert first["answers"]
+
+
+def test_intro_without_greeting_is_unchanged():
+    first = intro_first("I've designed data platforms for fifteen years. Hi again.")
+    assert first["text"] == "I've designed data platforms for fifteen years."
+    assert not first["after_greeting"]
+
+
+def test_intro_of_only_greetings_judges_the_first_sentence():
+    first = intro_first("Hi there. Thanks for having me.")
+    assert first["text"] == "Hi there." and not first["answers"]
+
+
+def test_greeting_is_only_skipped_for_intro_questions():
+    first = rules.first_sentence_check(BANK.question("pa9"), "Hi, I'm Sam. I quarantine bad rows.")
+    assert first["text"] == "Hi, I'm Sam." and not first["after_greeting"]
+
+
+OFF_TOPIC_DQ = (
+    "I'd start with Great Expectations and run checks on every table in the silver layer, "
+    "with results in a dashboard."
+)
+
+
+def test_missed_the_question_fires_when_no_key_phrase_appears():
+    chosen = follow("pa9", OFF_TOPIC_DQ)
+    assert chosen.rule_id == "missed_the_question"
+    assert chosen.text == (
+        "How does that address catching real problems without blocking every pipeline run?"
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Critical checks block the run; the rest only warn.",
+        "Rows that fail go to quarantine.",
+        "We set a severity on every check.",
+        "Checks above the threshold stop the load.",
+        "Nothing is blocking, but failures alert the owner.",
+    ],
+)
+def test_missed_the_question_quiet_when_a_key_phrase_appears(text):
+    chosen = follow("pa9", text)
+    assert chosen is None or chosen.rule_id != "missed_the_question"
+
+
+def test_must_address_matches_simple_word_endings():
+    phrases = ("human", "approve", "review", "steward")
+    found = rules.addressed_phrases("Humans approved it after the reviews.", phrases)
+    assert found == ["human", "approve", "review"]
+    assert rules.addressed_phrases("Data stewards sign off.", phrases) == ["steward"]
+    assert rules.addressed_phrases("The approval is automatic.", phrases) == []
+    assert rules.addressed_phrases("Approval gates.", ("approv*",)) == ["approv*"]
+
+
+def test_missed_the_question_for_humans_in_the_loop():
+    text = "Agents fit ingestion and documentation, where they can work through backlogs fast."
+    chosen = follow("pa6", text)
+    assert chosen.rule_id == "missed_the_question"
+    assert chosen.text == "How does that address where you would keep humans in the loop?"
+    on_topic = follow("pa6", "A data steward approves every change the agent proposes.")
+    assert on_topic is None or on_topic.rule_id != "missed_the_question"
+
+
+def test_missed_the_question_levels_types_and_questions():
+    off = "We use dashboards and Great Expectations everywhere."
+    executive_rules = [
+        r.id for r in BANK.rules_for("executive") if r.applies("technical", "executive")
+    ]
+    assert "missed_the_question" not in executive_rules
+    assert BANK.rules_for("director")[0].id == "missed_the_question"
+    assert follow("pa9", off, level="director").rule_id == "missed_the_question"
+    assert not rules.missed_the_question(facts("pa2", off), random.Random(0))  # no must_address
+    assert not rules.missed_the_question(facts("pa9", ""), random.Random(0))  # empty answer
+
+
+def test_checklist_reports_addressed_phrases():
+    f = facts("pa9", "Rows that fail go to quarantine.")
+    checklist = rules.content_checklist(BANK, BANK.question("pa9"), f)
+    assert checklist["must_address"]["found"] == ["fail", "quarantine"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "History of our platform: I built it in 2019.",
+        "I am a data architect with fifteen years in healthcare.",
+        "All my work has been on data platforms.",
+        "There are three platforms I have designed.",
+    ],
+)
+def test_sentences_that_only_look_like_greetings_are_kept(text):
+    assert rules.first_answer_sentence("intro", text) == (text, False)
+
+
+def test_spent_days_is_not_a_result_but_saved_hours_is():
+    assert rules.result_numbers("We spent 3 days on the design.") == []
+    assert rules.result_numbers("It saved 300 hours a year.") == ["300 hours", "a year"]
+    assert rules.result_numbers("We now serve 3000 active users.") == ["3000 active users"]

@@ -458,7 +458,7 @@ def pick_follow_up(bank: Bank, iv: Interview, question: Question, result: TakeRe
             if text:
                 follow = FollowUp("smart", text)
         if follow is None:
-            follow = choose_follow_up(bank, facts, RNG, persona.title)
+            follow = choose_follow_up(bank, facts, RNG, persona.title, question.restatement)
     return checklist, follow
 
 

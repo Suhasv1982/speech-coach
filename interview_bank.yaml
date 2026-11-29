@@ -15,6 +15,11 @@
 #   approach   (Situation -> options -> recommendation), 120 s
 #   technical  (Headline -> design -> trade-offs), 150 s
 #   intro      (Who I am -> proof -> what I bring), 90 s
+# must_address (optional, per question): key phrases an on-topic answer mentions at
+#   least one of; if none appears, the missed_the_question follow-up asks
+#   "How does that address <restatement>?". Needs restatement: a short phrase that
+#   fits that sentence. Words also match with simple endings (s, ed, ing); end a
+#   phrase with * to match any word that starts with it.
 
 time_limits_s:
   intro: 90
@@ -39,10 +44,18 @@ personas:
       - {id: pa3, type: technical, text: "How do you handle schema drift in a metadata-driven ingestion framework without breaking downstream reports?"}
       - {id: pa4, type: decision, text: "Unity Catalog or a third-party catalog for governance. Which would you choose, and why?"}
       - {id: pa5, type: behavioral, text: "Tell me about a migration where you had to keep hundreds of reports working during cutover. How did you guarantee zero downtime?"}
-      - {id: pa6, type: technical, text: "Where do agentic AI workflows genuinely belong in a data platform, and where would you keep humans in the loop?"}
+      - id: pa6
+        type: technical
+        text: "Where do agentic AI workflows genuinely belong in a data platform, and where would you keep humans in the loop?"
+        must_address: [human, approve, review, steward]
+        restatement: "where you would keep humans in the loop"
       - {id: pa7, type: behavioral, text: "Tell me about a design decision you got wrong. What did you change?"}
       - {id: pa8, type: approach, text: "Our Spark jobs cost twice what we budgeted. How would you approach bringing compute cost down?"}
-      - {id: pa9, type: technical, text: "How do you design data quality checks so they catch real problems without blocking every pipeline run?"}
+      - id: pa9
+        type: technical
+        text: "How do you design data quality checks so they catch real problems without blocking every pipeline run?"
+        must_address: [blocking, block, fail, quarantine, threshold, severity]
+        restatement: "catching real problems without blocking every pipeline run"
       - {id: pa10, type: decision, text: "Batch, streaming, or both for a new supply-chain data product? Make the call."}
 
   - id: director_hiring_manager
@@ -136,9 +149,17 @@ personas:
 
 # Follow-up rules, checked in order after each answer. The first rule that
 # matches (and is allowed for the persona's level) is asked, at most one
-# follow-up per question. {persona_title} is filled in at run time.
+# follow-up per question. {persona_title} and {restatement} (the question's
+# restatement) are filled in at run time.
 # priority_by_level (below) can change the order for a level.
 follow_ups:
+  - id: missed_the_question
+    when: "the question has must_address phrases and the answer mentions none of them"
+    applies_to_levels: [architect, director]
+    applies_to_types: [technical, approach]
+    text:
+      - "How does that address {restatement}?"
+
   - id: no_number
     when: "answer has no result number: a percentage, money, a count with a unit (400 reports), or a time period tied to a change (cut by 3 hours, pays back in 18 months); a bare horizon like 'three to four years' doesn't count"
     applies_to_types: [behavioral, decision, approach]
@@ -203,8 +224,8 @@ follow_ups:
 # follow_ups above. Directors and executives care more about jargon than about
 # "what did you personally do", so too_technical comes before no_personal_role.
 priority_by_level:
-  director: [no_number, too_technical, no_personal_role, too_long, no_recommendation, hedging, persona_probe]
-  executive: [no_number, too_technical, no_personal_role, too_long, no_recommendation, hedging, persona_probe]
+  director: [missed_the_question, no_number, too_technical, no_personal_role, too_long, no_recommendation, hedging, persona_probe]
+  executive: [missed_the_question, no_number, too_technical, no_personal_role, too_long, no_recommendation, hedging, persona_probe]
 
 jargon_terms:
   - databricks

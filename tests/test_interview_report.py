@@ -138,3 +138,68 @@ def test_claude_prompt_has_every_question_and_transcript():
     assert "Follow-up: What does that mean for the business?" in prompt
     assert "My follow-up answer: It means lower cost." in prompt
     assert "My answer: (not answered)" in prompt
+
+
+def long_sentence_voice(words: int) -> dict:
+    text = " ".join(["word"] * (words - 1) + ["end."])
+    sentence = {
+        "start_s": 0.0,
+        "end_s": 9.0,
+        "text": text,
+        "ending": "falling",
+        "change_st": -2.0,
+        "question": False,
+        "mean_db": 70.0,
+        "last_word_db": 70.0,
+        "trailing_off": False,
+    }
+    short = {**sentence, "start_s": 10.0, "text": "Short one."}
+    return {
+        "pitch_floor_hz": 75.0,
+        "pitch_ceiling_hz": 300.0,
+        "voiced_s": 9.0,
+        "endings": {"falling": 2, "flat": 0, "rising": 0, "unclear": 0},
+        "endings_pct": {"falling": 100.0, "flat": 0.0, "rising": 0.0},
+        "statement_falling_pct": 100.0,
+        "pitch_range_st": 6.0,
+        "monotone": False,
+        "trailing_off": [],
+        "sentences": [sentence, short],
+    }
+
+
+def test_long_sentences_are_highlighted_in_the_sentence_table():
+    lines = report._delivery({"metrics": {}, "voice": long_sentence_voice(45)})
+    text = "\n".join(lines)
+    assert "- **Long sentences (over 40 words):** 1 ⚠️ split them up" in text
+    row = next(line for line in lines if line.startswith("| 0:00.0 |"))
+    assert "⚠️ **45 words:**" in row
+    short = next(line for line in lines if line.startswith("| 0:10.0 |"))
+    assert "⚠️" not in short and "Short one." in short
+
+
+def test_forty_words_is_not_long():
+    text = "\n".join(report._delivery({"metrics": {}, "voice": long_sentence_voice(40)}))
+    assert "- **Long sentences (over 40 words):** 0" in text
+    assert "⚠️ **" not in text
+
+
+def test_assessment_voice_table_is_unchanged():
+    from report import voice_lines
+
+    text = "\n".join(voice_lines(long_sentence_voice(45)))
+    assert "Long sentences" not in text and "⚠️ **45 words" not in text
+
+
+def test_checklist_lines_show_addressing_and_greeting():
+    bank = load_bank()
+    question = bank.question("pa9")
+    facts = answer_facts(bank, question, "architect", "We use dashboards everywhere.", 30.0)
+    lines = "\n".join(report.checklist_lines(content_checklist(bank, question, facts), "architect"))
+    assert "❌ **Addresses the question:** none of blocking, block, fail" in lines
+
+    intro = bank.question("pa1")
+    facts = answer_facts(bank, intro, "architect", "Hi, I'm Sam. I design data platforms.", 30.0)
+    lines = "\n".join(report.checklist_lines(content_checklist(bank, intro, facts), "architect"))
+    assert "(judged after the greeting)" in lines
+    assert "Addresses the question" not in lines  # pa1 has no must_address

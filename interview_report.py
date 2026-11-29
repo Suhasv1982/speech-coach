@@ -33,15 +33,21 @@ FALLING_TARGET = 80.0  # % of statement endings, at least
 WEAKEST = 3
 HABIT_MIN_INTERVIEWS = 2
 
+LONG_SENTENCE_WORDS = 40  # sentences longer than this are highlighted
+
 INTERVIEW_DEFINITIONS = (
     "_Content checks are simple text heuristics on the transcript. The first sentence "
     "answers the question when it has a recommendation, a number or one of the question's "
-    "key words. Numbers include spelled-out ones (“forty percent”), words like half or "
+    "key words; for intro questions a greeting (“Hi, I'm Sam.”) is skipped first. Numbers "
+    "include spelled-out ones (“forty percent”), words like half or "
     "twice, and time periods (“a quarter”); a bare “one” is not counted. Result numbers are "
-    "the ones that state an outcome: a percentage, money, a count with a unit (“400 "
-    "reports”), or a time period within about six words of a result word such as cut, saved, "
-    "earlier, pays back or from … to; a bare horizon (“three to four years”) or a year is not "
-    "a result. The no-number follow-up looks only at result numbers. The structure check "
+    "the ones that state an outcome: a percentage, money, a count of reports, users or "
+    "engineers, or another count or a time period within about six words of a result word "
+    "such as cut, saved, earlier, pays back or from … to; “two metadata tables”, a bare "
+    "horizon (“three to four years”) or a year is not a result. The no-number follow-up "
+    "looks only at result numbers. A question can list key phrases (must_address); an answer "
+    "that mentions none of them gets the missed-the-question follow-up. Sentences over 40 "
+    "words are highlighted in the sentence table. The structure check "
     "looks for marker phrases for each part of the type's structure and whether they come in "
     "order. Jargon is counted against the bank's jargon list; for director and executive "
     "panels three or more terms is flagged. Hedges: “I think maybe”, “kind of”, “sort of”, "
@@ -288,7 +294,7 @@ def _delivery(take: Mapping[str, Any]) -> list[str]:
         lines.append(f"- **Pace by 30 s window:** {pace_line(take['pace_windows'])}")
     if take.get("fillers"):
         lines.append(f"- **Fillers heard:** {filler_line(take['fillers'])}")
-    return [*lines, *voice_lines(take.get("voice"))]
+    return [*lines, *voice_lines(take.get("voice"), long_words=LONG_SENTENCE_WORDS)]
 
 
 def _tick(ok: bool) -> str:
@@ -299,7 +305,14 @@ def checklist_lines(checklist: Mapping[str, Any], level: str) -> list[str]:
     lines = ["", "**Content checklist**", ""]
     first = checklist["first_sentence"]
     reason = f" (it has {first['because']})" if first["answers"] else ""
+    if first.get("after_greeting"):
+        reason += " (judged after the greeting)"
     lines.append(f"- {_tick(first['answers'])} **First sentence answers the question**{reason}")
+    addressed = checklist.get("must_address") or {}
+    if addressed.get("phrases"):
+        found = addressed["found"]
+        shown = ", ".join(found) if found else "none of " + ", ".join(addressed["phrases"])
+        lines.append(f"- {_tick(bool(found))} **Addresses the question:** {shown}")
     structure = checklist.get("structure")
     if structure:
         parts = " · ".join(f"{p['part']} {_tick(p['found'])}" for p in structure["parts"])

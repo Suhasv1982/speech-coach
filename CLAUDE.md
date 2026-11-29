@@ -63,7 +63,8 @@ Speech coach project. Repo: https://github.com/Suhasv1982/speech-coach
 - Interview mode: `interview_bank.yaml` + `interview_bank.py` (JSON Schema + cross-checks,
   `InterviewBankError` with the place in the file); `interview_rules.py` (one `when` function
   per follow-up rule id in `RULES`, plus the content checklist; `no_number` uses
-  `result_numbers()`, not every number; rule order per level from `priority_by_level`); `interview.py` (question
+  `result_numbers()`, not every number; `missed_the_question` uses a question's optional
+  `must_address` + `restatement`; rule order per level from `priority_by_level`); `interview.py` (question
   selection avoiding the last 3 interviews, state; answers reuse `process_take` via
   `question_task`); `speaker.py` (components.v2 speechSynthesis, reports ended/unavailable);
   `smart_followup.py` (optional Claude follow-up, only with `ANTHROPIC_API_KEY`; model
