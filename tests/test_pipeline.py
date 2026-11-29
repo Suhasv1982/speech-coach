@@ -14,7 +14,7 @@ from tasks import load_tasks
 TASK = {task.id: task for task in load_tasks()}["read_aloud"]
 
 
-def run(sample_wav, model, *, cloud, base_dir=None, session_id="s1"):
+def run(sample_wav, model, *, cloud, base_dir=None, session_id="s1", on_step=None):
     return process_take(
         task=TASK,
         session_id=session_id,
@@ -25,6 +25,7 @@ def run(sample_wav, model, *, cloud, base_dir=None, session_id="s1"):
         model_label="tiny.en (int8)",
         cloud=cloud,
         base_dir=base_dir,
+        on_step=on_step,
     )
 
 
@@ -182,3 +183,23 @@ def test_word_list_skips_sentence_analysis_and_reports_clarity(sample_wav, fake_
     assert "trailing_off_count" not in result.metrics
     assert [r["status"] for r in result.details["word_clarity"][:3]] == ["clear"] * 3
     assert "clear_words_pct" in result.metrics
+
+
+@pytest.mark.parametrize("cloud", [True, False])
+def test_on_step_reports_each_stage_in_order(sample_wav, fake_model, tmp_path, cloud):
+    session_id = "s1"
+    if not cloud:
+        with closing(storage.connect()) as conn:
+            session_id = storage.create_session(conn)
+    steps = []
+    base_dir = tmp_path / "cloud-temp" if cloud else None
+    run(
+        sample_wav,
+        fake_model,
+        cloud=cloud,
+        base_dir=base_dir,
+        session_id=session_id,
+        on_step=steps.append,
+    )
+    expected = ["Converting audio", "Transcribing", "Measuring pauses", "Analysing voice"]
+    assert steps == expected + ([] if cloud else ["Saving"])

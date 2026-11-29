@@ -50,7 +50,16 @@ export default function (component) {
   parentElement.appendChild(root);
   const button = root.querySelector('button');
   const status = root.querySelector('.status');
-  status.textContent = 'Microphone with browser processing off (no auto gain or noise filter).';
+  const guide = data.guideS || 0;  // optional time guide, counted down here in the browser
+  const clock = (s) => Math.floor(s / 60) + ':' + String(Math.floor(s % 60)).padStart(2, '0');
+  const guideText = (elapsed) => {
+    if (!guide) return '';
+    const left = guide - elapsed;
+    return left > 0 ? ' · aim for ' + guide + ' s, ' + clock(left) + ' left'
+                    : ' · ' + guide + ' s guide reached: wrap up your answer';
+  };
+  status.textContent = 'Microphone with browser processing off (no auto gain or noise filter).'
+    + (guide ? ' Aim for about ' + guide + ' s.' : '');
   let recorder = null, stream = null, timer = null, started = 0;
 
   const pickType = () => ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
@@ -85,7 +94,7 @@ export default function (component) {
       stream.getTracks().forEach((t) => t.stop());
       const blob = new Blob(chunks, { type: recorder.mimeType || type || 'audio/webm' });
       button.disabled = true;
-      status.textContent = 'Sending recording…';
+      status.textContent = 'Sending recording… keep this tab open while it is analysed.';
       const audio = toBase64(await blob.arrayBuffer());
       setTriggerValue('recording', {
         audio, mime: blob.type, seconds: (Date.now() - started) / 1000, settings,
@@ -99,7 +108,8 @@ export default function (component) {
     button.textContent = '■ Stop';
     button.classList.add('on');
     timer = setInterval(() => {
-      status.textContent = 'Recording… ' + ((Date.now() - started) / 1000).toFixed(0) + ' s';
+      const elapsed = (Date.now() - started) / 1000;
+      status.textContent = 'Recording… ' + elapsed.toFixed(0) + ' s' + guideText(elapsed);
     }, 500);
   }
 
@@ -156,11 +166,15 @@ def from_payload(payload: dict[str, Any] | None) -> Recording | None:
     )
 
 
-def raw_recorder(key: str) -> Recording | None:
-    """Show the recorder; returns the new recording on the rerun right after it stops."""
+def raw_recorder(key: str, guide_s: int | None = None) -> Recording | None:
+    """Show the recorder; returns the new recording on the rerun right after it stops.
+
+    guide_s: an optional time guide, counted down in the browser while recording (so the
+    app needs no timer reruns of its own).
+    """
     result = _component(
         key=key,
-        data={"constraints": RAW_AUDIO, "report": list(TRACK_SETTINGS)},
+        data={"constraints": RAW_AUDIO, "report": list(TRACK_SETTINGS), "guideS": guide_s},
         on_recording_change=lambda: None,
     )
     return from_payload(result.recording)

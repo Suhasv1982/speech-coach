@@ -15,6 +15,7 @@ import pytest
 import config
 
 FIXTURES = Path(__file__).parent / "fixtures"
+TEST_MODEL = "tiny.en"  # the real-model tests load it from the local cache only
 
 
 @pytest.fixture(autouse=True)
@@ -60,6 +61,31 @@ def no_network(monkeypatch):
 @pytest.fixture
 def sample_wav() -> Path:
     return FIXTURES / "sample.wav"
+
+
+@pytest.fixture
+def answer_wav() -> Path:
+    """About 10 s of synthetic speech (see tests/make_answer_wav.py for the sentence)."""
+    return FIXTURES / "answer.wav"
+
+
+@pytest.fixture
+def cached_tiny_model(monkeypatch):
+    """Load tiny.en from the local model cache only; never download during tests."""
+    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
+    from faster_whisper import WhisperModel
+
+    try:
+        return WhisperModel(TEST_MODEL, device="cpu", compute_type="int8", local_files_only=True)
+    except Exception as err:
+        message = (
+            f"Whisper model {TEST_MODEL} is not in the local cache ({type(err).__name__}). "
+            f'Download it once with: python -c "from faster_whisper import download_model; '
+            f"download_model('{TEST_MODEL}')\""
+        )
+        if os.getenv("REQUIRE_REAL_MODEL") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
 
 
 class FakeWhisperModel:

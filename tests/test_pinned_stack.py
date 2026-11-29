@@ -4,7 +4,6 @@ The av/faster-whisper pairing broke on Community Cloud (av 19 removed an argumen
 faster-whisper 1.2.1 passes), so these tests exercise the real libraries, not mocks.
 """
 
-import os
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
@@ -15,7 +14,6 @@ import config
 import speech_model
 
 REQUIREMENTS = config.ROOT / "requirements.txt"
-TEST_MODEL = "tiny.en"
 
 
 def pinned_requirements() -> list[Requirement]:
@@ -61,25 +59,6 @@ def test_faster_whisper_decodes_sample_wav_with_pinned_av(sample_wav):
 
     samples = decode_audio(str(sample_wav), sampling_rate=16000)
     assert len(samples) == pytest.approx(8000, abs=200)  # 0.5 s at 16 kHz
-
-
-@pytest.fixture
-def cached_tiny_model(monkeypatch):
-    """Load tiny.en from the local model cache only; never download during tests."""
-    monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-    from faster_whisper import WhisperModel
-
-    try:
-        return WhisperModel(TEST_MODEL, device="cpu", compute_type="int8", local_files_only=True)
-    except Exception as err:
-        message = (
-            f"Whisper model {TEST_MODEL} is not in the local cache ({type(err).__name__}). "
-            f'Download it once with: python -c "from faster_whisper import download_model; '
-            f"download_model('{TEST_MODEL}')\""
-        )
-        if os.getenv("REQUIRE_REAL_MODEL") == "1":
-            pytest.fail(message)
-        pytest.skip(message)
 
 
 @pytest.mark.real_model
