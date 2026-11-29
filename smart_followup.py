@@ -1,8 +1,10 @@
 """Optional "Smart follow-ups": ask Claude for one follow-up question in the persona's voice.
 
 Only used when ANTHROPIC_API_KEY is set (Streamlit secrets or env) and the speaker switches
-the toggle on. Any problem (no SDK, network error, refusal, an answer that isn't a single
-short question) returns None, and the app falls back to the rule-based follow-ups.
+the toggle on. The model is claude-haiku-5-5 (fast and cheap for one short question), or
+SMART_FOLLOWUP_MODEL from secrets/env. Any problem (no SDK, network error, a refusal, an
+answer that isn't a single short question) returns None, and the app falls back to the
+rule-based follow-ups. Haiku has no server-side refusal fallback, so none is requested.
 """
 
 import logging
@@ -61,12 +63,10 @@ def smart_follow_up(
     """One follow-up question from Claude, or None on any problem."""
     try:
         client = client or make_client()
-        response = client.beta.messages.create(
-            model=config.claude_model(),
+        response = client.messages.create(
+            model=config.smart_followup_model(),
             max_tokens=2000,
             output_config={"effort": "low"},
-            betas=["server-side-fallback-2026-07-01"],
-            fallbacks="default",
             system=SYSTEM,
             messages=[{"role": "user", "content": _prompt(persona, question, transcript)}],
         )

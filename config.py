@@ -30,7 +30,7 @@ SETTING_NAMES = (
     "PITCH_FLOOR_HZ",
     "PITCH_CEILING_HZ",
     "ANTHROPIC_API_KEY",
-    "ANTHROPIC_MODEL",
+    "SMART_FOLLOWUP_MODEL",
 )
 
 CLOUD_WHISPER = ("small.en", "int8")
@@ -131,7 +131,7 @@ REPORTS_DIR = _path_setting("REPORTS_DIR", "reports")
 DB_PATH = _path_setting("DB_PATH", "data/speech_coach.db")
 TASKS_FILE = ROOT / "assessment_tasks.yaml"
 INTERVIEW_BANK_FILE = ROOT / "interview_bank.yaml"
-DEFAULT_CLAUDE_MODEL = "claude-opus-5-5"
+DEFAULT_SMART_FOLLOWUP_MODEL = "claude-haiku-5-5"
 
 
 def anthropic_api_key() -> str | None:
@@ -139,8 +139,9 @@ def anthropic_api_key() -> str | None:
     return get_setting("ANTHROPIC_API_KEY")
 
 
-def claude_model() -> str:
-    return get_setting("ANTHROPIC_MODEL", DEFAULT_CLAUDE_MODEL)
+def smart_followup_model() -> str:
+    """Claude model for Smart follow-ups: SMART_FOLLOWUP_MODEL (secrets/env), else Haiku."""
+    return get_setting("SMART_FOLLOWUP_MODEL", DEFAULT_SMART_FOLLOWUP_MODEL)
 
 
 def ffmpeg_exe() -> str:

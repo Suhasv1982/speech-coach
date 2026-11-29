@@ -42,8 +42,8 @@ off, pitch range).
   counts with a unit ("400 reports") and time periods tied to a change ("cut by 3 hours",
   "pays back in 18 months"); a bare horizon such as "three to four years" doesn't count.
 - **Smart follow-ups (optional):** with `ANTHROPIC_API_KEY` set (secret or env), a toggle
-  lets Claude write the follow-up in the persona's voice (model `claude-opus-5-5`, override
-  with `ANTHROPIC_MODEL`); any error falls back to the rules. Without a key the toggle is
+  lets Claude write the follow-up in the persona's voice (model `claude-haiku-5-5`, override
+  with `SMART_FOLLOWUP_MODEL` in secrets or env); any error falls back to the rules. Without a key the toggle is
   hidden.
 - **Report:** per question the follow-up and why, transcript, delivery metrics and a content
   checklist (did the first sentence answer the question, the type's structure, numbers,

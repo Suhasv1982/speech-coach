@@ -18,7 +18,7 @@ class FakeClient:
             stop_reason=stop, content=[SimpleNamespace(type="text", text=text)]
         )
         self.error = error
-        self.beta = SimpleNamespace(messages=SimpleNamespace(create=self.create))
+        self.messages = SimpleNamespace(create=self.create)
 
     def create(self, **kwargs):
         self.calls.append(kwargs)
@@ -32,17 +32,25 @@ def test_returns_claudes_question_in_persona_voice():
     text = smart_followup.smart_follow_up(PERSONA, QUESTION, "It will pay back.", client)
     assert text == "What is the payback period, in months?"
     call = client.calls[0]
-    assert call["model"] == config.DEFAULT_CLAUDE_MODEL
-    assert call["fallbacks"] == "default"
+    assert call["model"] == "claude-haiku-5-5" == config.DEFAULT_SMART_FOLLOWUP_MODEL
+    assert "fallbacks" not in call and "betas" not in call  # Haiku: no server-side fallback
     assert "David Brooks" in call["messages"][0]["content"]
     assert "It will pay back." in call["messages"][0]["content"]
 
 
-def test_model_can_be_overridden(monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
+def test_model_can_be_overridden_by_env(monkeypatch):
+    monkeypatch.setenv("SMART_FOLLOWUP_MODEL", "claude-sonnet-5-5")
     client = FakeClient()
     smart_followup.smart_follow_up(PERSONA, QUESTION, "x", client)
     assert client.calls[0]["model"] == "claude-sonnet-5-5"
+
+
+def test_model_can_be_overridden_by_secrets(monkeypatch):
+    monkeypatch.setenv("SMART_FOLLOWUP_MODEL", "from-env")
+    monkeypatch.setattr(config, "_secrets", lambda: {"SMART_FOLLOWUP_MODEL": "from-secrets"})
+    client = FakeClient()
+    smart_followup.smart_follow_up(PERSONA, QUESTION, "x", client)
+    assert client.calls[0]["model"] == "from-secrets"  # secrets win over env
 
 
 def test_any_error_returns_none():
