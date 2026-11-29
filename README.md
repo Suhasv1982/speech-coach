@@ -122,6 +122,12 @@ which is why cloud mode keeps nothing on disk.
    ```toml
    WHISPER_MODEL = "base.en"
    ```
+   To turn on Smart follow-ups in Interview mode, add your Anthropic key (optional; without
+   it the toggle is hidden and the rule-based follow-ups are used):
+   ```toml
+   ANTHROPIC_API_KEY = "sk-ant-..."
+   # SMART_FOLLOWUP_MODEL = "claude-haiku-5-5"
+   ```
 5. **Click Deploy.** The first build installs `requirements.txt` and takes a few minutes.
    Every package is pinned to an exact version, so the cloud gets the same tested stack
    as CI. No `packages.txt` is needed: ffmpeg comes from the `imageio-ffmpeg` package.
