@@ -18,6 +18,10 @@ from voice_analysis import analyse_voice, voice_metrics
 
 log = logging.getLogger("speech_coach")
 
+# The browser's recording time may exceed the audio by this much before it's reported.
+GAP_MIN_S = 5.0
+GAP_MIN_FRACTION = 0.1
+
 
 @dataclass
 class TakeResult:
@@ -76,6 +80,9 @@ def process_take(
         transcript.speech_segments = detect_speech(wav)
         analysis = compute_metrics(task, transcript, duration)
         analysis.details["recording"] = recording
+        if gap := recording_gap(recording.get("browser_seconds"), duration):
+            recording["missing_s"] = gap
+            analysis.details["warnings"].append(gap_warning(recording, duration, gap))
         contour: list[tuple[float, float]] = []
         if not is_word_list(task):  # a list has no sentences; word clarity covers it instead
             step("Analysing voice")
@@ -101,6 +108,31 @@ def process_take(
         if cloud and original is not None:
             # wav_path_for also covers a half-written WAV left by a failed conversion
             audio.cleanup(original, audio.wav_path_for(original))
+
+
+def recording_gap(browser_seconds: float | None, audio_s: float) -> float | None:
+    """Seconds the recorder ran without delivering audio, when that is more than a little.
+
+    The browser times the recording from Record to Stop; the audio only holds what the
+    microphone delivered. A large difference means it was muted or interrupted meanwhile.
+    """
+    if not browser_seconds:
+        return None
+    gap = browser_seconds - audio_s
+    return round(gap, 1) if gap > max(GAP_MIN_S, GAP_MIN_FRACTION * browser_seconds) else None
+
+
+def gap_warning(recording: dict[str, Any], audio_s: float, gap: float) -> str:
+    cause = "the microphone was probably muted or interrupted while recording"
+    if recording.get("muted_s"):
+        cause = f"the browser reported the microphone muted for {recording['muted_s']:.0f} s"
+    elif recording.get("track_ended"):
+        cause = "the microphone stopped during the recording (unplugged or taken by another app)"
+    return (
+        f"The recorder ran for {recording['browser_seconds']:.0f} s but the audio is only "
+        f"{audio_s:.0f} s long ({gap:.0f} s missing): {cause}. The metrics cover the "
+        f"{audio_s:.0f} s that was recorded."
+    )
 
 
 def run_voice_analysis(

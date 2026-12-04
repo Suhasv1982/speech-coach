@@ -156,7 +156,9 @@ def test_pipeline_error_allows_retry_and_skip(monkeypatch, sample_wav, caplog):
     monkeypatch.setattr(interview_ui, "THINK_S", 0)
     monkeypatch.setattr(speaker, "speak", lambda *a, **k: "ended")
     monkeypatch.setattr(
-        speech_model, "load_model", lambda *a, **k: FakeWhisperModel("I led the migration.")
+        speech_model,
+        "load_model",
+        lambda *a, **k: FakeWhisperModel("I led the platform migration."),
     )
     trigger_recorder(monkeypatch, sample_wav.read_bytes())
     real_process_take = interview_ui.process_take
@@ -273,3 +275,103 @@ def test_logs_are_quiet_on_success(monkeypatch, sample_wav, caplog):
     reruns(at, 2)
     assert at.session_state.iv_phase == "answered"
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def no_speech_interview(monkeypatch, sample_wav, transcripts: list[str]) -> AppTest:
+    """Follow-ups on; each transcription returns the next text from the list."""
+    monkeypatch.setattr(interview_ui, "THINK_S", 0)
+    monkeypatch.setattr(interview_ui, "RNG", random.Random(1))
+    monkeypatch.setattr(speaker, "speak", lambda *a, **k: "ended")
+    texts = iter(transcripts)
+    monkeypatch.setattr(speech_model, "load_model", lambda *a, **k: TextsModel(texts))
+    calls: dict[str, int] = {}
+
+    def fake_recorder(key, **kwargs):  # one recording per recorder widget (i.e. per take)
+        calls[key] = calls.get(key, 0) + 1
+        if calls[key] > 1:
+            return None
+        return recorder.Recording(data=sample_wav.read_bytes(), mime="audio/wav", seconds=0.5)
+
+    monkeypatch.setattr(recorder, "raw_recorder", fake_recorder)
+    st.cache_resource.clear()
+    at = AppTest.from_file(str(config.ROOT / "app.py"), default_timeout=60).run()
+    start_interview(at, follow_ups=True)
+    return at
+
+
+class TextsModel:
+    def __init__(self, texts):
+        self.texts = texts
+
+    def transcribe(self, *args, **kwargs):
+        return FakeWhisperModel(next(self.texts)).transcribe(*args, **kwargs)
+
+
+def test_no_speech_offers_rerecord_and_skip_without_follow_up(monkeypatch, sample_wav):
+    rules_ran = []
+    real_checklist = interview_ui.content_checklist
+
+    def counting_checklist(*args, **kwargs):
+        rules_ran.append(args)
+        return real_checklist(*args, **kwargs)
+
+    monkeypatch.setattr(interview_ui, "content_checklist", counting_checklist)
+    at = no_speech_interview(
+        monkeypatch, sample_wav, ["Um, hello.", "I led the platform migration last year."]
+    )
+    reruns(at, 2)
+    iv = at.session_state.iv
+    first = iv.question_ids[0]
+    assert at.session_state.iv_phase == "no_speech"
+    assert any("No speech detected - check your microphone" in w.value for w in at.warning)
+    rerecord = at.button(key="iv_rerec_empty")
+    assert (
+        rerecord.proto.type == "primary" and at.button(key="iv_skip_empty").label == "Skip question"
+    )
+    assert "Next question →" not in labels(at) and "End interview now" in labels(at)
+    assert iv.answers[first].follow_up is None and iv.answers[first].checklist == {}
+    assert not rules_ran, "content checks / follow-up rules ran on an empty answer"
+
+    # Re-record (the default) records a second take and analyses it as usual.
+    rerecord.click().run()
+    assert at.session_state.iv_take == 2  # a new recorder; the fake one delivers at once
+    reruns(at, 2)
+    assert at.session_state.iv_phase == "answered"
+    result = iv.answers[first].result
+    assert "migration" in result.transcript
+    assert result.details["recording"]["take"] == 2
+    assert result.details["recording"]["file_id"]
+    assert rules_ran  # a real answer is checked as usual
+
+
+def test_skip_after_no_speech_drops_the_answer(monkeypatch, sample_wav):
+    at = no_speech_interview(monkeypatch, sample_wav, ["Hello.", "Hello."])
+    reruns(at, 2)
+    first = at.session_state.iv.question_ids[0]
+    assert at.session_state.iv_phase == "no_speech"
+    at.button(key="iv_skip_empty").click().run()
+    assert not at.exception
+    assert at.session_state.iv_index == 1
+    assert first not in at.session_state.iv.answers
+
+
+def test_empty_follow_up_answer_keeps_the_main_answer(monkeypatch, sample_wav):
+    at = no_speech_interview(
+        monkeypatch,
+        sample_wav,
+        ["So I think we kind of built the platform.", "So I think we kind of built it.", "Um."],
+    )
+    reruns(at, 2)  # Q1 (intro): answered, no follow-up
+    at.button(key="iv_next").click().run()
+    reruns(at, 1)
+    iv = at.session_state.iv
+    second = iv.question_ids[1]
+    assert at.session_state.iv_part == "follow"
+    reruns(at, 2)
+    assert at.session_state.iv_phase == "no_speech"
+    assert at.button(key="iv_skip_empty").label == "Skip follow-up"
+    at.button(key="iv_skip_empty").click().run()
+    assert not at.exception
+    assert at.session_state.iv_index == 2
+    answer = iv.answers[second]
+    assert answer.result is not None and answer.follow_up_result is None

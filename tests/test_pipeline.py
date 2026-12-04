@@ -203,3 +203,53 @@ def test_on_step_reports_each_stage_in_order(sample_wav, fake_model, tmp_path, c
     )
     expected = ["Converting audio", "Transcribing", "Measuring pauses", "Analysing voice"]
     assert steps == expected + ([] if cloud else ["Saving"])
+
+
+@pytest.mark.parametrize(
+    ("browser_s", "audio_s", "gap"),
+    [
+        (210.0, 137.0, 73.0),  # the 2026-12-04 Q1 take: 73 s never reached the audio
+        (12.0, 11.6, None),  # normal: Stop lands a moment after the last chunk
+        (40.0, 36.0, None),  # under 5 s
+        (None, 137.0, None),  # uploads have no browser time
+    ],
+)
+def test_recording_gap(browser_s, audio_s, gap):
+    assert pipeline.recording_gap(browser_s, audio_s) == gap
+
+
+def test_take_with_missing_audio_is_warned_and_labelled(sample_wav, fake_model, tmp_path):
+    """The recorder ran far longer than the audio: say so, and which take was used."""
+    recorder = {"take": 2, "file_id": "abc123", "browser_seconds": 60.0, "muted_s": 58.0}
+    result = process_take(
+        task=TASK,
+        session_id="s1",
+        data=sample_wav.read_bytes(),
+        ext=".wav",
+        source="mic",
+        model=fake_model,
+        cloud=True,
+        base_dir=tmp_path / "t",
+        recorder=recorder,
+    )
+    recording = result.details["recording"]
+    assert recording["take"] == 2 and recording["file_id"] == "abc123"
+    assert recording["missing_s"] == 59.5
+    [warning] = [w for w in result.warnings if "recorder ran" in w]
+    assert "60 s" in warning and "muted for 58 s" in warning
+
+
+def test_take_matching_browser_time_has_no_gap_warning(sample_wav, fake_model, tmp_path):
+    result = process_take(
+        task=TASK,
+        session_id="s1",
+        data=sample_wav.read_bytes(),
+        ext=".wav",
+        source="mic",
+        model=fake_model,
+        cloud=True,
+        base_dir=tmp_path / "t",
+        recorder={"browser_seconds": 0.6},
+    )
+    assert "missing_s" not in result.details["recording"]
+    assert not [w for w in result.warnings if "recorder ran" in w]
