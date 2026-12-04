@@ -10,10 +10,17 @@ Heuristics, in plain words:
   "one" doesn't count, so "no one" or "the one thing" isn't read as a number.
 - A result number (what the no_number rule and the "Result" part of a structure look for) is
   narrower: a percentage, money ("$2M", "two million dollars"), a change word (doubled,
-  halved, twice, 10x), a count with a unit ("400 reports", "20 engineers"), or a time period
-  tied to a change: within ~6 words of a result word (saved, reduced, cut, faster, earlier,
-  pays back, from ... to, improved, fell, rose, within ...). A bare horizon or phase ("three
-  to four years", "next quarter", "first phase") and a year ("in 2024") don't count.
+  halved, twice, 10x), a count of a business outcome ("400 reports", "20 engineers", "3000
+  active users"; see OUTCOME_UNITS), or a count or time period tied to a change: within ~6
+  words of a result word (saved, reduced, cut, faster, earlier, pays back, from ... to,
+  improved, fell, rose, within ...). So "two metadata tables" is not a result, but "cut
+  from six tables to two" is. A bare horizon or phase ("three to four years", "next
+  quarter", "first phase") and a year ("in 2024") don't count.
+- Intro answers: a greeting ("Hi, I'm Sam.", "Thanks for having me") is skipped when checking
+  whether the first sentence answers the question.
+- must_address: an answer addresses the question when it mentions at least one of the
+  question's key phrases; a word also matches with a simple ending (s, es, d, ed, ing), and
+  a phrase ending in * matches any word starting with it.
 - A first-person action is "I" or "we" (also "I've", "we'd"…), optionally one word such as
   "then" or "personally", then a verb from the bank's action_verbs list.
 - Jargon terms are matched as whole words, longest first, so "delta lake" counts once.
@@ -60,6 +67,10 @@ RESULT_WORDS = (
     "improvement", "fell", "rose", "dropped", "increased", "decreased", "grew", "within",
     "shorter", "down from", "up from",
 )  # fmt: skip
+# Counts of these count as results on their own: they are business outcomes. Time units
+# (hours, days...) follow the time-period rule instead: only near a result word, so "saved
+# 300 hours" counts and "we spent 3 days" doesn't. Money ("dollars") counts via MONEY_AFTER.
+OUTCOME_UNITS = {"report", "reports", "user", "users", "engineer", "engineers"}
 UNIT_SKIP = {"a", "an", "of", "more", "extra", "additional", "fewer", "full", "new", "other"}
 FIRST_PERSON = {"i", "we", "i've", "we've", "i'd", "we'd", "i'll", "we'll"}
 BETWEEN = {"have", "had", "then", "also", "personally", "actually", "just", "first", "finally"}
@@ -239,6 +250,10 @@ def _unit_after(words: list[str], j: int) -> int | None:
     return j if j < len(words) else None
 
 
+def _noun_like(word: str) -> bool:
+    return word.isalpha() and word not in STOPWORDS and word not in NUMBER_PARTS
+
+
 def result_positions(text: str) -> list[tuple[int, str]]:
     """[(word index, as spoken)] for numbers that state a result (see the module docstring)."""
     tokens = text_tokens(text)
@@ -267,6 +282,14 @@ def result_positions(text: str) -> list[tuple[int, str]]:
             continue
         money = any(sign in token.raw for sign in "$€£")
         unit_at = _unit_after(words, after)
+        if unit_at is not None:  # "3000 active users", "two metadata tables": the head noun
+            for j in range(unit_at, min(unit_at + 3, len(words))):
+                if words[j] in OUTCOME_UNITS or words[j] in TIME_UNITS or words[j] in MONEY_AFTER:
+                    unit_at = j
+                    break
+                if j > unit_at and not _noun_like(words[j]):
+                    break
+                unit_at = j
         unit = None if unit_at is None else words[unit_at]
         spoken = shown if unit_at is None else f"{shown} {' '.join(words[after : unit_at + 1])}"
         if token.word.endswith("%") or money or unit in MONEY_AFTER:
@@ -277,7 +300,8 @@ def result_positions(text: str) -> list[tuple[int, str]]:
             if near_result(i):
                 found[i] = spoken
         elif unit and unit not in STOPWORDS and unit not in NUMBER_PARTS and unit.isalpha():
-            found[i] = spoken  # a count with a unit: "400 reports"
+            if unit in OUTCOME_UNITS or near_result(i):  # "400 reports", "cut to two tables"
+                found[i] = spoken
     for i in range(len(words) - 1):  # "within a quarter", "a year earlier"
         if words[i] in PERIOD_LEAD and words[i + 1] in PERIODS and near_result(i):
             found.setdefault(i, f"{words[i]} {words[i + 1]}")
@@ -370,6 +394,35 @@ class AnswerFacts:
     jargon: list[str] = field(default_factory=list)
     hedges: list[str] = field(default_factory=list)
     recommendation: bool = False
+    must_address: tuple[str, ...] = ()
+    addressed: list[str] = field(default_factory=list)  # must_address phrases found
+
+
+WORD_ENDINGS = ("", "s", "es", "d", "ed", "ing")
+
+
+def addressed_phrases(text: str, phrases) -> list[str]:
+    """The must_address phrases the answer mentions (simple word endings allowed)."""
+    words = normalise(text)
+    found = []
+    for phrase in phrases:
+        prefix = phrase.endswith("*")
+        target = normalise(phrase.rstrip("*"))
+        if not target:
+            continue
+        n = len(target)
+        for i in range(len(words) - n + 1):
+            head, last = words[i : i + n - 1], words[i + n - 1]
+            if head != target[:-1]:
+                continue
+            if (
+                last.startswith(target[-1])
+                if prefix
+                else last in {target[-1] + e for e in WORD_ENDINGS}
+            ):
+                found.append(phrase)
+                break
+    return found
 
 
 def answer_facts(
@@ -388,11 +441,18 @@ def answer_facts(
         jargon=jargon_hits(text, bank.jargon_terms),
         hedges=hedge_hits(text),
         recommendation=has_recommendation(text),
+        must_address=question.must_address,
+        addressed=addressed_phrases(text, question.must_address),
     )
 
 
 # ---------------------------------------------------------------------------------------
 # Follow-up rules: one `when` function per rule id in interview_bank.yaml
+
+
+def missed_the_question(facts: AnswerFacts, rng: random.Random) -> bool:
+    """The question lists key phrases (must_address) and the answer mentions none of them."""
+    return bool(facts.must_address) and bool(facts.text.strip()) and not facts.addressed
 
 
 def no_number(facts: AnswerFacts, rng: random.Random) -> bool:
@@ -425,6 +485,7 @@ def persona_probe(facts: AnswerFacts, rng: random.Random) -> bool:
 
 
 RULES = {
+    "missed_the_question": missed_the_question,
     "no_number": no_number,
     "no_personal_role": no_personal_role,
     "too_long": too_long,
@@ -442,11 +503,16 @@ class FollowUp:
 
 
 def choose_follow_up(
-    bank: "Bank", facts: AnswerFacts, rng: random.Random, persona_title: str = ""
+    bank: "Bank",
+    facts: AnswerFacts,
+    rng: random.Random,
+    persona_title: str = "",
+    restatement: str = "",
 ) -> FollowUp | None:
     """The first rule that applies to this type/level and matches.
 
     Rules are checked in file order, or in the level's order from priority_by_level.
+    {persona_title} and {restatement} in the wording are filled in.
     """
     for rule in bank.rules_for(facts.level):
         if not rule.applies(facts.question_type, facts.level):
@@ -454,6 +520,7 @@ def choose_follow_up(
         wording = rule.wording(facts.level)
         if wording and RULES[rule.id](facts, rng):
             text = rng.choice(wording).replace("{persona_title}", persona_title)
+            text = text.replace("{restatement}", restatement)
             return FollowUp(rule.id, text)
     return None
 
@@ -507,8 +574,45 @@ def structure_check(question_type: str, text: str, verbs) -> dict[str, Any] | No
     return {"expected": label, "parts": found, "followed": followed}
 
 
+# A greeting, then optionally a name intro ("Hi, I'm Sam Patel"). Names must be capitalised,
+# so "I am a data architect" is not taken for a name.
+GREETING = re.compile(
+    r"^(?:(?:"
+    r"(?i:(?:hi|hello|hey)(?: (?:everyone|all|there|team))?"
+    r"|good (?:morning|afternoon|evening)(?: (?:everyone|all))?"
+    r"|thanks?(?: you)?(?: (?:so much|for having me|for the opportunity|for inviting me))?"
+    r"|nice to (?:meet|see) you(?: all)?)"
+    r"|(?:[Ii]'m|[Ii] am|[Mm]y name is) [A-Z][\w'-]*(?: [A-Z][\w'-]*){0,2}"
+    r")\b[\s,.!;:-]*)+"
+)
+GREETING_LEFTOVER = 2  # words a greeting sentence may still have (e.g. a surname)
+
+
+def strip_greeting(sentence: str) -> str:
+    """The sentence without a leading greeting; "" when it was only a greeting."""
+    match = GREETING.match(sentence.strip())
+    if not match or not match.group(0).strip():
+        return sentence.strip()
+    rest = sentence.strip()[match.end() :].strip()
+    return "" if len(normalise(rest)) <= GREETING_LEFTOVER else rest
+
+
+def first_answer_sentence(question_type: str, text: str) -> tuple[str, bool]:
+    """(first sentence that answers, whether a greeting was skipped). Greetings: intro only."""
+    parts = sentences(text) if text.strip() else []
+    if not parts:
+        return "", False
+    if question_type != "intro":
+        return parts[0], False
+    for i, sentence in enumerate(parts):
+        rest = strip_greeting(sentence)
+        if rest:
+            return rest, i > 0 or rest != sentence.strip()
+    return parts[0], False  # nothing but greetings: judge the first one
+
+
 def first_sentence_check(question: "Question", text: str) -> dict[str, Any]:
-    first = sentences(text)[0] if text.strip() else ""
+    first, after_greeting = first_answer_sentence(question.type, text)
     words = {_stem(w) for w in normalise(first)}
     because = None
     if has_recommendation(first):
@@ -520,7 +624,12 @@ def first_sentence_check(question: "Question", text: str) -> dict[str, Any]:
             if all(_stem(w) in words for w in normalise(term)):
                 because = f"the key word “{term}”"
                 break
-    return {"text": first, "answers": because is not None, "because": because}
+    return {
+        "text": first,
+        "answers": because is not None,
+        "because": because,
+        "after_greeting": after_greeting,
+    }
 
 
 def content_checklist(bank: "Bank", question: "Question", facts: AnswerFacts) -> dict[str, Any]:
@@ -530,6 +639,7 @@ def content_checklist(bank: "Bank", question: "Question", facts: AnswerFacts) ->
         "structure": structure_check(question.type, facts.text, bank.action_verbs),
         "numbers": facts.numbers,
         "result_numbers": facts.result_numbers,
+        "must_address": {"phrases": list(facts.must_address), "found": facts.addressed},
         "jargon": {
             "terms": facts.jargon,
             "count": len(facts.jargon),

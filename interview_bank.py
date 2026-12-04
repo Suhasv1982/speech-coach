@@ -66,6 +66,8 @@ SCHEMA: dict[str, Any] = {
                                 "type": {"type": "string", "minLength": 1},
                                 "text": {"type": "string", "minLength": 1},
                                 "key_terms": _STRINGS,
+                                "must_address": _STRINGS,
+                                "restatement": {"type": "string", "minLength": 1},
                             },
                         },
                     },
@@ -115,6 +117,9 @@ class Question:
     text: str
     persona_id: str
     key_terms: tuple[str, ...] = ()
+    # Key phrases an on-topic answer mentions at least one of (missed_the_question rule)
+    must_address: tuple[str, ...] = ()
+    restatement: str = ""  # short restatement for "How does that address <restatement>?"
 
 
 @dataclass(frozen=True)
@@ -213,6 +218,11 @@ def _cross_check(data: dict[str, Any]) -> list[str]:
             if question["id"] in question_ids:
                 problems.append(f"{where}.id: duplicate question id '{question['id']}'")
             question_ids.add(question["id"])
+            if question.get("must_address") and not question.get("restatement"):
+                problems.append(
+                    f"{where}: must_address needs a restatement (used in the follow-up "
+                    "'How does that address <restatement>?')"
+                )
             if question["type"] not in limits:
                 problems.append(
                     f"{where}.type: '{question['type']}' has no entry in time_limits_s "
@@ -283,6 +293,8 @@ def _build(data: dict[str, Any]) -> Bank:
                     text=q["text"],
                     persona_id=p["id"],
                     key_terms=tuple(q.get("key_terms", ())),
+                    must_address=tuple(q.get("must_address", ())),
+                    restatement=q.get("restatement", ""),
                 )
                 for q in p["questions"]
             ),

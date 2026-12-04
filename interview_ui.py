@@ -3,7 +3,9 @@
 Each question moves through phases: speaking (the interviewer reads it aloud) → thinking
 (a short countdown) → recording (the raw browser recorder, with the type's time limit as a
 guide counted down in the browser) → processing → answered. After the main answer, at most
-one follow-up goes through the same phases.
+one follow-up goes through the same phases. An answer with no speech (fewer than
+MIN_ANSWER_WORDS words) gets no follow-up: it goes to "no_speech", which offers Re-record
+or Skip.
 
 A new recording is saved (session state and disk) before any analysis, then analysed in the
 main script run with nothing on the page that reruns it. If a rerun still stops the run, the
@@ -38,6 +40,7 @@ from interview import (
     RECENT_INTERVIEWS,
     Interview,
     InterviewSettings,
+    has_speech,
     panel,
     question_task,
     recent_question_ids_from_reports,
@@ -53,7 +56,8 @@ log = logging.getLogger("speech_coach")
 THINK_S = 3
 RNG = random.Random()  # tests replace this with a seeded one
 
-PHASES = ("speaking", "thinking", "recording", "processing", "answered")
+PHASES = ("speaking", "thinking", "recording", "processing", "answered", "no_speech")
+NO_SPEECH = "No speech detected - check your microphone."
 SHORT_WORDS = 60  # transcript words shown in the inline result
 TILE_METRICS = ("duration_s", "words_per_minute", "fillers_per_minute", "falling_endings_pct")
 
@@ -354,6 +358,15 @@ def rerecord(iv: Interview, question_id: str) -> None:
     set_phase("recording")
 
 
+def skip_no_speech(iv: Interview, question_id: str) -> None:
+    """Skip after a take with no speech: drop it (a main answer drops the question)."""
+    if st.session_state.iv_part == "follow":
+        iv.answer(question_id).follow_up_result = None
+    else:
+        iv.answers.pop(question_id, None)
+    next_question(iv, question_id)
+
+
 def retry_analysis(question_id: str) -> None:
     pending = st.session_state.iv_pending.get(pending_key(question_id))
     if pending:
@@ -386,10 +399,16 @@ def think_countdown() -> None:
     st.markdown(f"### 🤔 Think… {math.ceil(left)}")
 
 
-def recorder_info(uploaded) -> dict | None:
-    if not isinstance(uploaded, recorder.Recording):
-        return None
-    return {"browser_seconds": uploaded.seconds, **uploaded.settings}
+def recorder_info(uploaded, take: int) -> dict:
+    """Which take this is (number, content id, size) and what the browser reported."""
+    info: dict[str, Any] = {
+        "take": take,
+        "file_id": uploaded.file_id,
+        "bytes": len(uploaded.getvalue()),
+    }
+    if isinstance(uploaded, recorder.Recording):
+        info.update(browser_seconds=uploaded.seconds, **uploaded.settings, **uploaded.stats)
+    return info
 
 
 def base_dir(cloud: bool) -> Path | None:
@@ -411,13 +430,20 @@ def save_pending(bank: Bank, iv: Interview, question: Question, recording, cloud
         "part": part,
         "data": data,
         "ext": ext,
-        "recorder": recorder_info(recording),
+        "recorder": recorder_info(recording, st.session_state.iv_take),
         "path": str(path),
         "error": None,
     }
     widget = f"{question.id}:{part}:{st.session_state.iv_take}"
     st.session_state.iv_processed[widget] = recording.file_id
-    log.info("Interview answer %s saved (%d bytes); analysing", pending_key(question.id), len(data))
+    log.info(
+        "Interview answer %s take %d saved (%d bytes, id %s, browser %s s); analysing",
+        pending_key(question.id),
+        st.session_state.iv_take,
+        len(data),
+        recording.file_id,
+        getattr(recording, "seconds", None),
+    )
     set_phase("processing")
 
 
@@ -441,7 +467,7 @@ def run_pipeline(bank, iv, question, pending, get_model, cloud, step):
         on_step=step,
     )
     checklist, follow = None, None
-    if not followup:
+    if not followup and has_speech(result.transcript):  # no rules on an empty answer
         step("Choosing follow-up")
         checklist, follow = pick_follow_up(bank, iv, question, result)
     return result, checklist, follow
@@ -458,7 +484,7 @@ def pick_follow_up(bank: Bank, iv: Interview, question: Question, result: TakeRe
             if text:
                 follow = FollowUp("smart", text)
         if follow is None:
-            follow = choose_follow_up(bank, facts, RNG, persona.title)
+            follow = choose_follow_up(bank, facts, RNG, persona.title, question.restatement)
     return checklist, follow
 
 
@@ -518,13 +544,19 @@ def process_pending(bank, iv, question, get_model, cloud) -> None:
 def store_outcome(iv: Interview, question: Question, outcome, cloud: bool) -> None:
     result, checklist, follow = outcome
     answer = iv.answer(question.id)
+    spoke = has_speech(result.transcript)
+    if not spoke:
+        log.info("No speech in interview answer %s", pending_key(question.id))
     if st.session_state.iv_part == "follow":
         answer.follow_up_result = result
-        set_phase("answered")
+        set_phase("answered" if spoke else "no_speech")
         return
     answer.result = result
     answer.follow_up_result = None
-    answer.checklist, answer.follow_up = checklist, follow
+    answer.checklist, answer.follow_up = (checklist or {}), (follow if spoke else None)
+    if not spoke:
+        set_phase("no_speech")
+        return
     save_progress(iv, cloud)
     if follow:
         st.session_state.iv_part = "follow"
@@ -554,6 +586,34 @@ def answer_card(title: str, result: TakeResult, follow_up: str | None, asker: st
         st.warning(warning, icon="⚠️")
     if follow_up:
         st.markdown(f"**Follow-up from {asker}:** {follow_up}")
+
+
+def no_speech_panel(iv: Interview, question: Question, part: str) -> None:
+    """An empty take: say so, and offer Re-record (the default) or Skip."""
+    answer = iv.answers.get(question.id)
+    result = answer and (answer.follow_up_result if part == "follow" else answer.result)
+    st.warning(NO_SPEECH, icon="🎙️")
+    if result:
+        heard = result.transcript.strip()
+        st.caption(
+            f"{result.duration_s:.0f} s recorded"
+            + (f"; only heard “{heard}”." if heard else "; no words recognised.")
+            + " Watch the level meter while you speak."
+        )
+    left, right = st.columns(2)
+    left.button(
+        "Re-record answer",
+        type="primary",
+        on_click=rerecord,
+        args=(iv, question.id),
+        key="iv_rerec_empty",
+    )
+    right.button(
+        "Skip follow-up" if part == "follow" else "Skip question",
+        on_click=skip_no_speech,
+        args=(iv, question.id),
+        key="iv_skip_empty",
+    )
 
 
 def question_page(bank: Bank, cloud: bool, get_model) -> None:
@@ -632,7 +692,9 @@ def question_page(bank: Bank, cloud: bool, get_model) -> None:
 
     work = st.container()  # the analysis shows here, above the navigation
 
-    if phase == "answered" and answer:
+    if phase == "no_speech":
+        no_speech_panel(iv, question, part)
+    elif phase == "answered" and answer:
         result = answer.follow_up_result if part == "follow" else answer.result
         if result:
             title = "Your follow-up answer" if part == "follow" else "Your answer"
@@ -643,7 +705,9 @@ def question_page(bank: Bank, cloud: bool, get_model) -> None:
     st.divider()
     last = index == total - 1
     nav, end = st.columns(2)
-    if answer and answer.result:
+    if phase == "no_speech":
+        pass  # Re-record and Skip are in the no-speech panel above
+    elif answer and answer.result:
         nav.button(
             "Finish interview →" if last else "Next question →",
             type="primary",

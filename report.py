@@ -131,8 +131,11 @@ def recording_line(recording: dict[str, Any]) -> str:
     return ", ".join(parts)
 
 
-def voice_lines(voice: dict[str, Any] | None) -> list[str]:
-    """Markdown for the pitch, intonation and volume section of one task."""
+def voice_lines(voice: dict[str, Any] | None, long_words: int | None = None) -> list[str]:
+    """Markdown for the pitch, intonation and volume section of one task.
+
+    long_words: if given, sentences with more words than this are highlighted in the table.
+    """
     lines = ["", "**Voice: pitch, intonation and volume**", ""]
     if not voice:
         return [*lines, "> ⚠️ Voice analysis was not run for this take."]
@@ -173,14 +176,23 @@ def voice_lines(voice: dict[str, Any] | None) -> list[str]:
         f"{voice['pitch_ceiling_hz']:.0f} Hz_"
     )
     if voice["sentences"]:
+        long = [s for s in voice["sentences"] if long_words and len(s["text"].split()) > long_words]
+        if long_words:
+            lines.append(
+                f"- **Long sentences (over {long_words} words):** {len(long)}"
+                + (" ⚠️ split them up" if long else "")
+            )
         lines += ["", "| Time | Ending | Change | Sentence |", "|---|---|---|---|"]
         for sentence in voice["sentences"]:
             change = sentence["change_st"]
             shown = "–" if change is None else f"{change:+.1f} st"
             tail = " · trails off" if sentence["trailing_off"] else ""
+            text = shorten(sentence["text"])
+            if sentence in long:
+                text = f"⚠️ **{len(sentence['text'].split())} words:** {text}"
             lines.append(
                 f"| {format_time(sentence['start_s'])} | {sentence['ending']}{tail} | {shown} "
-                f"| {shorten(sentence['text'])} |"
+                f"| {text} |"
             )
     return lines
 

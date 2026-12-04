@@ -52,9 +52,11 @@ Speech coach project. Repo: https://github.com/Suhasv1982/speech-coach
 - `recorder.py` – browser mic recorder (st.components.v2) with echo cancellation, noise
   suppression and auto gain off; returns an UploadedFile-like `Recording` plus applied settings.
   The value is a one-shot trigger (only on the run right after recording stops); optional
-  `guide_s` counts a time guide down in the browser
+  `guide_s` counts a time guide down in the browser. A live level meter and a silence hint
+  show while recording; `Recording.stats` carries start time, muted seconds, track ended, peak dB
 - `pipeline.py` – `process_take()`: save → probe/log recording → convert → transcribe → metrics →
   voice → store (local) / delete (cloud); optional `on_step` callback for progress labels.
+  Warns when the browser's recording time exceeds the audio (`recording_gap`: mic muted/interrupted).
   `pitch_contour` is kept out of JSON and SQLite
 - `report.py` – Markdown report and metrics JSON
 - `storage.py` – SQLite (`data/speech_coach.db`): `sessions`, `tasks` (with transcript), `metrics`,
@@ -63,9 +65,13 @@ Speech coach project. Repo: https://github.com/Suhasv1982/speech-coach
 - Interview mode: `interview_bank.yaml` + `interview_bank.py` (JSON Schema + cross-checks,
   `InterviewBankError` with the place in the file); `interview_rules.py` (one `when` function
   per follow-up rule id in `RULES`, plus the content checklist; `no_number` uses
-  `result_numbers()`, not every number; rule order per level from `priority_by_level`); `interview.py` (question
+  `result_numbers()`, not every number; `missed_the_question` uses a question's optional
+  `must_address` + `restatement`; rule order per level from `priority_by_level`); `interview.py` (question
   selection avoiding the last 3 interviews, state; answers reuse `process_take` via
   `question_task`); `speaker.py` (components.v2 speechSynthesis, reports ended/unavailable);
+  `interview.has_speech` (≥ `MIN_ANSWER_WORDS` = 5 words): an answer without speech gets no
+  checklist or follow-up, a "no_speech" phase with Re-record (primary) / Skip, and is left out
+  of the summary averages (weighted by speaking time; main answers and follow-ups as separate rows);
   `smart_followup.py` (optional Claude follow-up, only with `ANTHROPIC_API_KEY`; model
   `claude-haiku-5-5` or `SMART_FOLLOWUP_MODEL`; falls back to rules); `interview_report.py` (payload, Markdown, Claude prompt); `interview_ui.py` (pages:
   a new answer is saved to `iv_pending` + disk first, then analysed in the main run in the

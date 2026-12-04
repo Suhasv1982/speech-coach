@@ -39,8 +39,12 @@ off, pitch range).
   random persona probe) and at most one follow-up is asked and recorded. `priority_by_level`
   can change the order per level: director and executive panels check *too technical*
   before *no personal role*. *No number* looks only at result numbers: percentages, money,
-  counts with a unit ("400 reports") and time periods tied to a change ("cut by 3 hours",
-  "pays back in 18 months"); a bare horizon such as "three to four years" doesn't count.
+  counts of reports, users or engineers, and other counts or time periods tied to a change
+  ("cut by 3 hours", "pays back in 18 months"); "two metadata tables" or a bare horizon such
+  as "three to four years" doesn't count. *Missed the question* (architect and director
+  panels, technical and approach questions) asks "How does that address …?" when a question
+  lists `must_address` key phrases (pa6, pa9) and the answer mentions none of them. Intro
+  answers are judged after any greeting, and the report highlights sentences over 40 words.
 - **Smart follow-ups (optional):** with `ANTHROPIC_API_KEY` set (secret or env), a toggle
   lets Claude write the follow-up in the persona's voice (model `claude-haiku-5-5`, override
   with `SMART_FOLLOWUP_MODEL` in secrets or env); any error falls back to the rules. Without a key the toggle is

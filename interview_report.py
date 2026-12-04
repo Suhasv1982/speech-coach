@@ -8,7 +8,7 @@ import json
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from interview import Interview, panel
+from interview import Interview, has_speech, panel
 from interview_bank import Bank
 from pipeline import TakeResult
 from report import (
@@ -33,15 +33,25 @@ FALLING_TARGET = 80.0  # % of statement endings, at least
 WEAKEST = 3
 HABIT_MIN_INTERVIEWS = 2
 
+LONG_SENTENCE_WORDS = 40  # sentences longer than this are highlighted
+NO_SPEECH_MISS = "no speech detected"
+NO_SPEECH_NOTE = (
+    "_No speech detected: left out of the averages, with no content checks or follow-up._"
+)
+
 INTERVIEW_DEFINITIONS = (
     "_Content checks are simple text heuristics on the transcript. The first sentence "
     "answers the question when it has a recommendation, a number or one of the question's "
-    "key words. Numbers include spelled-out ones (“forty percent”), words like half or "
+    "key words; for intro questions a greeting (“Hi, I'm Sam.”) is skipped first. Numbers "
+    "include spelled-out ones (“forty percent”), words like half or "
     "twice, and time periods (“a quarter”); a bare “one” is not counted. Result numbers are "
-    "the ones that state an outcome: a percentage, money, a count with a unit (“400 "
-    "reports”), or a time period within about six words of a result word such as cut, saved, "
-    "earlier, pays back or from … to; a bare horizon (“three to four years”) or a year is not "
-    "a result. The no-number follow-up looks only at result numbers. The structure check "
+    "the ones that state an outcome: a percentage, money, a count of reports, users or "
+    "engineers, or another count or a time period within about six words of a result word "
+    "such as cut, saved, earlier, pays back or from … to; “two metadata tables”, a bare "
+    "horizon (“three to four years”) or a year is not a result. The no-number follow-up "
+    "looks only at result numbers. A question can list key phrases (must_address); an answer "
+    "that mentions none of them gets the missed-the-question follow-up. Sentences over 40 "
+    "words are highlighted in the sentence table. The structure check "
     "looks for marker phrases for each part of the type's structure and whether they come in "
     "order. Jargon is counted against the bank's jargon list; for director and executive "
     "panels three or more terms is flagged. Hedges: “I think maybe”, “kind of”, “sort of”, "
@@ -59,6 +69,7 @@ def _take(result: TakeResult) -> dict[str, Any]:
         "model": result.model,
         "duration_s": result.duration_s,
         "transcript": result.transcript,
+        "no_speech": not has_speech(result.transcript),
         "metrics": result.metrics,
         **result.details,
     }
@@ -145,30 +156,64 @@ def build_payload(
 # Summary: averages vs targets, weakest answers
 
 
-def _takes(questions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+GROUPS = (("main", "Main answers"), ("follow_up", "Follow-ups"))
+
+
+def _takes(questions: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any]]]:
+    """(group, take) for every recorded answer: main answers and follow-up answers."""
     takes = []
     for q in questions:
         if q.get("answered"):
-            takes.append(q)
+            takes.append(("main", q))
         follow = q.get("follow_up") or {}
         if follow.get("answered"):
-            takes.append(follow)
+            takes.append(("follow_up", follow))
     return takes
 
 
-def _mean(values: list[float]) -> float | None:
-    return round(sum(values) / len(values), 1) if values else None
+def spoke(take: Mapping[str, Any]) -> bool:
+    """Whether a take has speech (reports from before the no_speech flag: by word count)."""
+    if "no_speech" in take:
+        return not take["no_speech"]
+    return has_speech(take.get("transcript"))
+
+
+def _weighted(takes: list[dict[str, Any]], metric: str) -> float | None:
+    """The metric's mean over takes, each weighted by its speaking time."""
+    pairs = [(t["metrics"][metric], t["duration_s"]) for t in takes if metric in t["metrics"]]
+    total = sum(seconds for _, seconds in pairs)
+    return round(sum(v * seconds for v, seconds in pairs) / total, 1) if total else None
+
+
+def delivery(takes: list[dict[str, Any]]) -> dict[str, Any]:
+    """Pace, fillers and endings over some takes, weighted by speaking time.
+
+    One-line follow-ups and short takes count for as long as they lasted, not as much as a
+    two-minute answer.
+    """
+    seconds = sum(t["duration_s"] for t in takes)
+    fillers = sum(t["metrics"].get("filler_count", 0) for t in takes)
+    return {
+        "answers": len(takes),
+        "speaking_s": round(seconds, 1),
+        "pace": _weighted(takes, "words_per_minute"),
+        "fillers_per_minute": round(fillers / (seconds / 60), 1) if seconds else None,
+        "falling_endings_pct": _weighted(takes, "falling_endings_pct"),
+        "trailing_off": float(sum(t["metrics"].get("trailing_off_count", 0) for t in takes)),
+    }
 
 
 def summarise(questions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Averages against targets; takes with no speech are left out."""
     takes = _takes(questions)
-    metrics = [t["metrics"] for t in takes]
-    minutes = sum(t["duration_s"] for t in takes) / 60
-    fillers = sum(m.get("filler_count", 0) for m in metrics)
-    pace = _mean([m["words_per_minute"] for m in metrics if "words_per_minute" in m])
-    falling = _mean([m["falling_endings_pct"] for m in metrics if "falling_endings_pct" in m])
-    trailing = sum(m.get("trailing_off_count", 0) for m in metrics)
-    per_minute = round(fillers / minutes, 1) if minutes else None
+    spoken = [(group, t) for group, t in takes if spoke(t)]
+    groups = [
+        {"group": label, **delivery([t for g, t in spoken if g == group])}
+        for group, label in GROUPS
+    ]
+    overall = delivery([t for _, t in spoken])
+    pace, per_minute = overall["pace"], overall["fillers_per_minute"]
+    falling, trailing = overall["falling_endings_pct"], overall["trailing_off"]
     averages = [
         _target("Pace", pace, "130–150 wpm", pace is not None and 130 <= pace <= 150, " wpm"),
         _target(
@@ -184,18 +229,35 @@ def summarise(questions: list[dict[str, Any]]) -> dict[str, Any]:
             falling is not None and falling >= FALLING_TARGET,
             "%",
         ),
-        _target("Trailing-off sentences", float(trailing), "0", trailing == 0),
+        _target("Trailing-off sentences", trailing, "0", trailing == 0),
     ]
-    return {"answers": len(takes), "averages": averages, "weakest": weakest(questions)}
+    return {
+        "answers": len(spoken),
+        "no_speech": len(takes) - len(spoken),
+        "groups": groups,
+        "averages": averages,
+        "weakest": weakest(questions),
+    }
+
+
+def _shown(value: float | None, unit: str = "") -> str:
+    return "–" if value is None else f"{value:g}{unit}"
 
 
 def _target(name: str, value: float | None, target: str, met: bool, unit: str = "") -> dict:
-    shown = "–" if value is None else f"{value:g}{unit}"
-    return {"metric": name, "value": value, "shown": shown, "target": target, "met": met}
+    return {
+        "metric": name,
+        "value": value,
+        "shown": _shown(value, unit),
+        "target": target,
+        "met": met,
+    }
 
 
 def misses(question: dict[str, Any]) -> list[str]:
     """Why an answer is weak: one entry per missed target or check."""
+    if not spoke(question):
+        return [NO_SPEECH_MISS]
     found = []
     m = question.get("metrics", {})
     wpm = m.get("words_per_minute")
@@ -225,7 +287,8 @@ def weakest(questions: list[dict[str, Any]], n: int = WEAKEST) -> list[dict[str,
         for q in questions
         if q.get("answered")
     ]  # fmt: skip
-    scored.sort(key=lambda s: -len(s["misses"]))  # stable: ties keep question order
+    # No speech first, then most misses; stable, so ties keep question order.
+    scored.sort(key=lambda s: (s["misses"] != [NO_SPEECH_MISS], -len(s["misses"])))
     return scored[:n]
 
 
@@ -277,10 +340,34 @@ def format_duration(seconds: float) -> str:
     return f"{minutes}:{secs:02d}"
 
 
+def recording_line(recording: Mapping[str, Any] | None) -> str | None:
+    """Which take was analysed, and how long the browser recorded versus the audio length."""
+    if not recording:
+        return None
+    parts = []
+    if recording.get("take"):
+        parts.append(f"take {recording['take']}")
+    if recording.get("started_at"):
+        parts.append(f"started {str(recording['started_at']).replace('T', ' ')[:19]}")
+    if recording.get("duration_s") is not None:
+        parts.append(f"{recording['duration_s']:.0f} s of audio")
+    if recording.get("browser_seconds") is not None:
+        parts.append(f"recorder ran {recording['browser_seconds']:.0f} s")
+    if recording.get("muted_s"):
+        parts.append(f"microphone muted {recording['muted_s']:.0f} s")
+    if recording.get("bytes"):
+        parts.append(f"{recording['bytes'] / 1e6:.1f} MB")
+    if recording.get("file_id"):
+        parts.append(f"id `{recording['file_id']}`")
+    return f"- **Recording used:** {' · '.join(parts)}" if parts else None
+
+
 def _delivery(take: Mapping[str, Any]) -> list[str]:
     lines = []
     for warning in take.get("warnings", []) or []:
         lines += [f"> ⚠️ {warning}", ""]
+    if not spoke(take):
+        lines += [NO_SPEECH_NOTE, ""]
     for name, value in take.get("metrics", {}).items():
         label, shown = format_metric(name, value)
         lines.append(f"- **{label}:** {shown}")
@@ -288,7 +375,9 @@ def _delivery(take: Mapping[str, Any]) -> list[str]:
         lines.append(f"- **Pace by 30 s window:** {pace_line(take['pace_windows'])}")
     if take.get("fillers"):
         lines.append(f"- **Fillers heard:** {filler_line(take['fillers'])}")
-    return [*lines, *voice_lines(take.get("voice"))]
+    if line := recording_line(take.get("recording")):
+        lines.append(line)
+    return [*lines, *voice_lines(take.get("voice"), long_words=LONG_SENTENCE_WORDS)]
 
 
 def _tick(ok: bool) -> str:
@@ -299,7 +388,14 @@ def checklist_lines(checklist: Mapping[str, Any], level: str) -> list[str]:
     lines = ["", "**Content checklist**", ""]
     first = checklist["first_sentence"]
     reason = f" (it has {first['because']})" if first["answers"] else ""
+    if first.get("after_greeting"):
+        reason += " (judged after the greeting)"
     lines.append(f"- {_tick(first['answers'])} **First sentence answers the question**{reason}")
+    addressed = checklist.get("must_address") or {}
+    if addressed.get("phrases"):
+        found = addressed["found"]
+        shown = ", ".join(found) if found else "none of " + ", ".join(addressed["phrases"])
+        lines.append(f"- {_tick(bool(found))} **Addresses the question:** {shown}")
     structure = checklist.get("structure")
     if structure:
         parts = " · ".join(f"{p['part']} {_tick(p['found'])}" for p in structure["parts"])
@@ -348,7 +444,8 @@ def question_lines(q: Mapping[str, Any], level: str) -> list[str]:
         lines += ["**Follow-up asked:** none", ""]
     lines += ["**Transcript**", "", f"> {q['transcript'] or '(no speech detected)'}", ""]
     lines += ["**Delivery**", "", *_delivery(q)]
-    lines += checklist_lines(q["checklist"], level)
+    if q.get("checklist"):  # none for an answer with no speech
+        lines += checklist_lines(q["checklist"], level)
     if follow and follow.get("answered"):
         lines += ["", f"### Q{q['number']} follow-up answer", ""]
         lines += [f"> {follow['transcript'] or '(no speech detected)'}", "", *_delivery(follow)]
@@ -357,12 +454,29 @@ def question_lines(q: Mapping[str, Any], level: str) -> list[str]:
 
 def summary_lines(payload: Mapping[str, Any]) -> list[str]:
     summary = payload["summary"]
-    lines = ["## Summary", "", f"_{summary['answers']} answer(s), follow-ups included._", ""]
-    lines += ["| Metric | You | Target | |", "|---|---|---|---|"]
-    for row in summary["averages"]:
+    note = f"_{summary['answers']} answer(s) with speech, follow-ups included"
+    if summary.get("no_speech"):
+        note += f"; {summary['no_speech']} with no speech left out"
+    note += ". Averages are weighted by speaking time._"
+    lines = ["## Summary", "", note, ""]
+    lines += [
+        "| | Answers | Speaking time | Pace | Fillers/min | Falling endings | Trailing off |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for group in summary.get("groups", []):
         lines.append(
-            f"| {row['metric']} | {row['shown']} | {row['target']} | {_tick(row['met'])} |"
+            f"| {group['group']} | {group['answers']} | {format_duration(group['speaking_s'])} "
+            f"| {_shown(group['pace'], ' wpm')} | {_shown(group['fillers_per_minute'])} "
+            f"| {_shown(group['falling_endings_pct'], '%')} | {_shown(group['trailing_off'])} |"
         )
+    rows = summary["averages"]
+    total = sum(g["speaking_s"] for g in summary.get("groups", []))
+    lines.append(
+        f"| **All** | {summary['answers']} | {format_duration(total)} | "
+        + " | ".join(f"{row['shown']} {_tick(row['met'])}" for row in rows)
+        + " |"
+    )
+    lines.append("| Target | | | " + " | ".join(row["target"] for row in rows) + " |")
     lines += ["", "### Weakest answers", ""]
     if not summary["weakest"]:
         lines.append("_No answers recorded._")

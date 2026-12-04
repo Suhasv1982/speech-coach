@@ -17,7 +17,7 @@ def test_real_bank_loads():
     bank = load_bank()
     assert len(bank.personas) == 6
     assert {p.level for p in bank.personas} <= set(LEVELS)
-    assert [r.id for r in bank.follow_ups][0] == "no_number"
+    assert [r.id for r in bank.follow_ups][:2] == ["missed_the_question", "no_number"]
     assert "delta lake" in bank.jargon_terms
     assert "led" in bank.action_verbs
     question = bank.question("cf1")
@@ -171,4 +171,31 @@ def test_priority_rejects_unknown_level():
     data = real_data()
     data["priority_by_level"]["intern"] = ["no_number"]
     with pytest.raises(InterviewBankError, match=r"priority_by_level"):
+        parse(data)
+
+
+def test_must_address_and_restatement_load():
+    bank = load_bank()
+    pa9 = bank.question("pa9")
+    assert pa9.must_address == ("blocking", "block", "fail", "quarantine", "threshold", "severity")
+    assert pa9.restatement.startswith("catching real problems")
+    assert bank.question("pa6").must_address == ("human", "approve", "review", "steward")
+    assert bank.question("pa2").must_address == ()
+
+
+def test_must_address_needs_a_restatement():
+    data = real_data()
+    question = data["personas"][0]["questions"][8]
+    assert question["id"] == "pa9"
+    del question["restatement"]
+    with pytest.raises(
+        InterviewBankError, match=r"questions\[8\]: must_address needs a restatement"
+    ):
+        parse(data)
+
+
+def test_priority_lists_include_missed_the_question():
+    data = real_data()
+    data["priority_by_level"]["director"].remove("missed_the_question")
+    with pytest.raises(InterviewBankError, match=r"missing missed_the_question"):
         parse(data)

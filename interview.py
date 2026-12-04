@@ -19,6 +19,12 @@ from tasks import Task
 QUESTION_COUNTS = (3, 5, 8)
 RECENT_INTERVIEWS = 3
 FOLLOWUP_SUFFIX = "_fu"
+MIN_ANSWER_WORDS = 5  # fewer recognised words than this counts as no speech
+
+
+def has_speech(transcript: str | None) -> bool:
+    """Whether an answer has enough words to analyse (an empty or near-empty take doesn't)."""
+    return len((transcript or "").split()) >= MIN_ANSWER_WORDS
 
 
 @dataclass(frozen=True)
